@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0e171f">
+<link rel="manifest" href="/manifest.json"><link rel="icon" href="/icon.svg"><link rel="apple-touch-icon" href="/icon.png">
+<title>Humidifier</title>
+<style>
+:root{color-scheme:dark;--bg:#0e171f;--card:#14202b;--line:#273746;--ink:#eaf0f4;--dim:#9fb0bd;--mist:#3987e5;--heat:#d95926;--warn:#f0b429}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,system-ui,sans-serif;-webkit-text-size-adjust:100%}
+main{max-width:560px;margin:auto;padding:calc(env(safe-area-inset-top) + 20px) 18px calc(env(safe-area-inset-bottom) + 96px)}
+h1,h2{font-size:17px;font-weight:600;margin:0}
+h2{margin:32px 0 10px}
+p{margin:0}
+.dim{color:var(--dim)}.small{font-size:14px}
+.top{display:flex;justify-content:space-between;gap:12px}
+.now{display:flex;align-items:flex-end;gap:16px;margin:26px 0 12px}
+#rh{font-size:104px;line-height:.82;font-weight:250;letter-spacing:-.05em;font-variant-numeric:tabular-nums}
+#rh small{font-size:34px;letter-spacing:0;color:var(--dim);margin-left:4px}
+.side{padding-bottom:2px}
+.side b{display:block;font-size:19px;font-weight:600}
+.note{border-left:3px solid var(--warn);padding:6px 0 6px 12px;margin:16px 0}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:11px 16px;min-height:46px;cursor:pointer}
+button.main{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600}
+button:disabled{opacity:.5}
+:focus-visible{outline:2px solid var(--mist);outline-offset:2px}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}.row>button{flex:1 1 0;white-space:nowrap}
+.card{background:var(--card);border-radius:14px;padding:16px;margin-top:12px}
+nav{position:fixed;inset:auto 0 0;background:var(--bg);border-top:1px solid var(--line);display:flex;justify-content:center;padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;max-width:186px;border:0;background:none;border-radius:0;min-height:58px;color:var(--dim)}
+nav button[aria-current=page]{color:var(--ink);font-weight:600;box-shadow:inset 0 2px var(--ink)}
+.seg{display:inline-flex;background:var(--card);border-radius:10px;padding:3px}
+.seg button{border:0;background:none;min-height:38px;padding:6px 14px;color:var(--dim)}
+.seg button[aria-pressed=true]{background:var(--line);color:var(--ink)}
+svg{display:block;width:100%;touch-action:pan-y}svg text{fill:var(--dim);font-size:11px}
+.key{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;color:var(--dim);margin-top:6px}
+.key i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.head{display:flex;justify-content:space-between;align-items:center;margin:30px 0 10px}.head h2{margin:0}
+#tip{min-height:22px;font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{text-align:right;padding:8px 0;border-top:1px solid var(--line);font-weight:400}th{color:var(--dim);font-size:13px;border:0}
+td:first-child,th:first-child{text-align:left}
+.log{list-style:none;margin:0;padding:0}.log li{display:grid;grid-template-columns:52px 1fr;gap:10px;padding:8px 0;border-top:1px solid var(--line);font-size:15px}
+.log time{color:var(--dim);font-variant-numeric:tabular-nums}
+.f{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:9px 0;border-top:1px solid var(--line)}
+.f:first-of-type{border:0}.f label,.f>span:first-child{flex:1}.f small{display:block;color:var(--dim);font-size:13px}
+.step{display:flex;align-items:center}.step button{width:44px;min-height:44px;padding:0;font-size:20px;background:var(--bg)}
+.step output{min-width:62px;text-align:center;font-variant-numeric:tabular-nums}
+select,input[type=time],input[type=text],input[type=password],textarea{background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:9px 10px;min-height:44px;max-width:180px;min-width:0}
+input[type=checkbox]{width:24px;height:24px;accent-color:var(--mist)}
+.card>.f input[type=text]{font-weight:600;flex:1}.card>.f input[type=time]{flex:0 0 128px}
+summary{cursor:pointer;padding:10px 0;color:var(--dim)}
+#save{position:sticky;bottom:calc(env(safe-area-inset-bottom) + 66px);background:var(--bg);padding:10px 0;margin-top:20px}
+#save .row{margin:0}
+.msg{white-space:pre-wrap;margin:14px 0;max-width:92%}.msg.user{margin-left:auto;background:var(--card);padding:10px 14px;border-radius:14px;width:fit-content}
+#ask{display:flex;gap:10px;align-items:flex-end;margin-top:16px}#ask textarea{flex:1;max-width:none;resize:none}
+#login{padding-top:20vh}#login input{width:100%;max-width:none;margin:14px 0 12px}
+</style>
+</head>
+<body>
+<main>
+<form id="login" hidden><h1>Humidifier</h1><label class="small dim" for="pw">Password</label>
+<input id="pw" type="password" autocomplete="current-password" required><button class="main">Sign in</button><p id="loginErr" role="alert" class="small"></p></form>
+
+<div id="app" hidden>
+<p id="toast" role="status" class="note" hidden></p>
+<section id="v-now">
+  <div class="top"><h1 id="period"></h1><p id="next" class="dim small"></p></div>
+  <div class="now"><div id="rh"></div><div class="side"><b id="setting"></b><span id="goal" class="dim"></span></div></div>
+  <p id="why"></p>
+  <p id="alert" class="note" hidden></p>
+  <div id="watch" class="card" hidden><p>Only watching for now. It learns how your room behaves, and changes nothing until you let it.</p>
+    <div class="row"><button class="main" data-do="take_control">Take control</button></div></div>
+  <div id="proposal" class="card" hidden><h1>Claude suggests a change</h1><p id="pwhy" style="margin:6px 0 10px"></p><div id="pdiff" class="small dim"></div>
+    <div class="row"><button class="main" data-answer="accept">Apply</button><button data-answer="decline">Decline</button></div></div>
+  <div class="row" id="acts"><button id="boost">Boost</button><button id="manualBtn">Set manually</button></div>
+  <form id="manual" class="card" hidden></form>
+  <div class="head"><h2>Humidity</h2><div class="seg" id="range"><button data-h="24" aria-pressed="true">24 h</button><button data-h="168" aria-pressed="false">7 days</button></div></div>
+  <div id="chart"></div>
+  <p id="tip" class="small dim"></p>
+  <h2>What this room can reach</h2>
+  <p id="reachNote" class="small dim"></p>
+  <table id="reach"></table>
+  <h2>Activity</h2><ul id="log" class="log"></ul>
+</section>
+<section id="v-rules" hidden>
+  <h1>Rules</h1>
+  <div id="rules"></div>
+  <div id="save" hidden><div id="tried"></div><div class="row"><button id="try">Try it</button><button id="undo">Undo</button><button id="apply" class="main">Save</button></div></div>
+</section>
+<section id="v-claude" hidden>
+  <h1>Claude</h1>
+  <div id="noKey" hidden><p style="margin-top:10px">Chat in here needs an Anthropic API key. You can also connect this humidifier to the Claude app instead and talk about it there. The README has both.</p></div>
+  <div id="msgs"></div>
+  <div id="ideas" class="row"></div>
+  <form id="ask"><textarea id="q" rows="2" aria-label="Message" placeholder="Last night was too loud"></textarea><button class="main">Send</button></form>
+</section>
+</div>
+</main>
+<nav id="nav" hidden><button data-v="now" aria-current="page">Now</button><button data-v="rules">Rules</button><button data-v="claude">Claude</button></nav>
+<script src="/app.js"></script>
+</body>
+</html>

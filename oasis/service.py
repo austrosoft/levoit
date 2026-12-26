@@ -1,0 +1,235 @@
+"""The loop that ties device, controller and storage together."""
+from __future__ import annotations
+
+import asyncio
+import copy
+import logging
+import time
+from dataclasses import asdict, replace
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from .control import Decision, Memory, decide, label, simulate
+from .device import DeviceError, Reading
+from .model import SETTINGS, RoomModel, Sample, noise
+from .rules import Rules
+from .store import Store
+
+log = logging.getLogger("oasis")
+OVERRIDE_MINUTES = 60
+
+
+class Service:
+    def __init__(self, store: Store, device, tz: str, poll: int = 120):
+        self.store, self.device, self.tz, self.poll = store, device, ZoneInfo(tz), poll
+        self.mem = Memory(**store.get("memory", {}))
+        self.controlling: bool = store.get("controlling", False)  # starts by only watching
+        self.override: dict | None = store.get("override")
+        self.model, self.fitted = RoomModel(), 0.0
+        self.reading: Reading | None = None
+        self.read_at = 0.0
+        self.decision: Decision | None = None
+        self.error: str | None = None
+        self.mismatch = 0
+        self.guarded = store.get("guarded")
+        self.lock = asyncio.Lock()
+
+    def now(self) -> datetime:
+        return datetime.now(self.tz)
+
+    async def run(self):
+        while True:
+            try:
+                await self.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Tick failed")
+                self.error = "Internal error, see the log"
+            await asyncio.sleep(self.poll)
+
+    def _problem(self, text: str | None):
+        if text and text != self.error:
+            self.store.event("problem", text)
+        elif self.error and not text:
+            self.store.event("ok", "Connection is back")
+        self.error = text
+
+    async def tick(self):
+        async with self.lock:
+            await self._tick()
+
+    async def _tick(self):
+        now = self.now()
+        ts = now.timestamp()
+        try:
+            r = await self.device.read()
+        except DeviceError as e:
+            return self._problem(str(e))
+        self._problem(None)
+        was, self.reading, self.read_at = self.reading, r, ts
+        blocked = r.tank_empty or r.tank_lifted
+        if blocked and not (was and (was.tank_empty or was.tank_lifted)):
+            self.store.event("problem", "Tank is empty" if r.tank_empty else "Tank is lifted")
+        if r.rh is None or r.rh <= 0:
+            return self._problem("No humidity reading")
+        rules = self.store.rules()
+        self.store.add_sample(Sample(ts, r.rh, *r.setting, not blocked),
+                              self.decision.goal if self.decision and self.controlling else None)
+
+        if ts - self.fitted > 1800:
+            hist = self.store.samples(ts - 14 * 86400)
+            self.model = await asyncio.to_thread(RoomModel.fit, hist)
+            self.fitted = ts
+            self.store.prune()
+        samples = self.store.samples(ts - 86400)
+
+        if self.override and ts >= self.override["until"]:
+            self.set_override(None)
+            self.store.event("info", "Manual setting ended, back to automatic")
+
+        # Someone used the buttons or the VeSync app: respect it for a while.
+        expected = ((self.override["mist"], self.override["warm"]) if self.override
+                    else (self.mem.mist, self.mem.warm))
+        if self.controlling and not blocked and expected[0] is not None:
+            off = r.setting != tuple(expected) or (r.on and r.mode not in ("manual", ""))
+            self.mismatch = self.mismatch + 1 if off else 0
+            if self.mismatch >= 3:  # the cloud can lag, so not on the first sight
+                self.mismatch = 0
+                self.set_override({"mist": r.setting[0], "warm": r.setting[1],
+                                   "until": ts + OVERRIDE_MINUTES * 60, "by": "device"})
+                self.store.event("info", f"Changed outside this app to {label(*r.setting)}, "
+                                         f"leaving it for {OVERRIDE_MINUTES} min")
+            elif off and self.mismatch == 2 and not (self.override and self.override["by"] == "device"):
+                await self._apply(*expected)
+
+        mem = self.mem if self.controlling and not self.override else copy.copy(self.mem)
+        if not self.controlling:
+            mem.mist, mem.warm = r.setting
+        if self.override and not (self.controlling and r.rh >= rules.limits.max_humidity):
+            d = decide(now, samples, rules, self.model, copy.copy(mem))
+            self.decision = d
+            return
+        before = (mem.mist, mem.warm)
+        d = decide(now, samples, rules, self.model, mem)
+        self.decision = d
+        if not self.controlling or blocked:
+            return
+        if self.guarded != rules.limits.max_humidity:
+            try:
+                await self.device.guard(rules.limits.max_humidity)
+                self.guarded = rules.limits.max_humidity
+                self.store.put("guarded", self.guarded)
+            except DeviceError as e:
+                self.store.event("info", f"Built-in stop could not be set ({e})")
+                self.guarded = rules.limits.max_humidity  # not stored: tried again after a restart
+        for e in d.events:
+            self.store.event("auto", e)
+        if self.override:  # ceiling reached during a manual setting
+            self.set_override(None)
+        if (d.mist, d.warm) != before:
+            if await self._apply(d.mist, d.warm):
+                self.store.event("set", f"{label(d.mist, d.warm).capitalize()}: {d.reason}")
+            else:
+                mem.mist = None  # decide afresh next time
+        self.mem = mem
+        self.store.put("memory", asdict(mem))
+
+    async def _apply(self, mist: int, warm: int) -> bool:
+        try:
+            await self.device.apply(mist, warm)
+            self._shown(mist, warm)
+            return True
+        except DeviceError as e:
+            self._problem(str(e))
+            return False
+
+    def _shown(self, mist: int, warm: int):
+        """Show the new setting right away, before the next reading confirms it."""
+        if self.reading:
+            self.reading = replace(self.reading, on=mist > 0, mist=mist, warm=warm, mode="manual")
+
+    # --- actions
+
+    def set_override(self, o: dict | None):
+        self.override, self.mismatch = o, 0
+        self.store.put("override", o)
+
+    async def take_control(self):
+        self.controlling = True
+        self.store.put("controlling", True)
+        self.mem.mist = None
+        self.set_override(None)
+        self.store.event("info", "Took control")
+        await self.tick()
+
+    async def hand_back(self):
+        """Back to the humidifier's own auto mode. This app then only watches."""
+        async with self.lock:
+            await self.device.hand_back(self.store.rules().at(self.now())[0].target)
+            self.controlling = False
+            self.store.put("controlling", False)
+            self.set_override(None)
+            self.store.event("info", "Handed back to the humidifier's own auto mode")
+
+    async def manual(self, mist: int, warm: int, minutes: int, by: str = "you"):
+        limits = self.store.rules().limits
+        warm = min(warm, limits.max_warm) if mist else 0
+        async with self.lock:
+            if not self.controlling:
+                raise DeviceError("Take control first")
+            await self.device.apply(mist, warm)
+            self._shown(mist, warm)
+            self.set_override({"mist": mist, "warm": warm, "until": time.time() + minutes * 60, "by": by})
+            self.store.event("info", f"{label(mist, warm).capitalize()} for {minutes} min, set by {by}")
+
+    async def resume(self):
+        self.set_override(None)
+        self.mem.mist = None
+        await self.tick()
+
+    async def boost(self, minutes: int, by: str = "you"):
+        if not self.controlling:
+            raise DeviceError("Take control first")
+        self.set_override(None)
+        self.mem.boost_until, self.mem.boost_manual = time.time() + minutes * 60, by == "you"
+        self.store.event("info", f"Boost for {minutes} min, started by {by}")
+        await self.tick()
+
+    async def stop_boost(self):
+        self.mem.boost_until, self.mem.boost_ended, self.mem.boost_manual = 0, time.time(), False
+        await self.tick()
+
+    async def activate(self, rules: Rules, author: str, note: str):
+        self.store.add_rules(rules, author, note, "active")
+        self.store.event("rules", f"Rules changed by {author}" + (f": {note}" if note else ""))
+        self.mem.gave_up_at = 0
+        await self.tick()
+
+    # --- views
+
+    def status(self) -> dict:
+        r, d, rules = self.reading, self.decision, self.store.rules()
+        p, _, n, ns = rules.at(self.now())
+        return {
+            "controlling": self.controlling, "mode": rules.mode, "error": self.error,
+            "humidity": r and r.rh, "setting": r and label(*r.setting), "mist": r and r.setting[0],
+            "warm": r and r.setting[1], "tank_empty": bool(r and r.tank_empty),
+            "tank_lifted": bool(r and r.tank_lifted), "read_at": self.read_at,
+            "period": p.name, "target": p.target, "floor": p.floor, "next_period": n.name,
+            "next_at": ns.timestamp(), "override": self.override, "boost_until": self.mem.boost_until,
+            "decision": d and d.dict(), "local_time": self.now().strftime("%a %H:%M"),
+        }
+
+    def reach(self) -> dict:
+        """Where each setting would settle, given how the room behaves right now."""
+        m = self.model
+        return {"confidence": m.confidence, "hours_learned": m.hours,
+                "drift_now": round(m.bias, 2), "half_life_hours": round(0.693 / m.k, 1),
+                "settings": [{"setting": label(a, b), "mist": a, "warm": b, "noise_score": noise(a, b),
+                              "settles_at": round(m.settles_at(a, b), 1)}
+                             for a, b in SETTINGS if a in (0, 1, 3, 5, 7, 9)]}
+
+    def try_rules(self, rules: Rules, hours: float = 24) -> dict:
+        rh = self.reading.rh if self.reading and self.reading.rh else 42
+        return simulate(rules, self.model, rh, self.now(), hours)
