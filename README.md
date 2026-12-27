@@ -21,7 +21,7 @@ It starts by only watching. Nothing is sent to the humidifier until you tap **Ta
 
 - VeSync has no local or official public API for this. It uses [pyvesync](https://github.com/webdjoe/pyvesync), which talks to VeSync's cloud. A change on their side can break it.
 - Turn off schedules and timers in the VeSync app, or the two will compete. Changes made on the device or in VeSync are left alone for an hour.
-- If this service stops, the humidifier stays on its last setting. As a safety net the app asks the device to stop itself at your ceiling.
+- If this service stops, the humidifier stays on its last setting. As a safety net the app asks the device to stop itself at your ceiling. The manual describes that stop for auto mode only, so whether it also works while this app is in control is still to be tested.
 - Noise scores are relative, not decibels.
 
 ## Run it

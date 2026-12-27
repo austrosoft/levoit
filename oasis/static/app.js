@@ -34,7 +34,7 @@ function now() {
   $('#period').textContent = s.period + (S.demo ? ' (demo)' : '');
   $('#next').textContent = `${s.next_period} from ${clock(s.next_at)}`;
   $('#rh').replaceChildren(s.humidity == null ? '–' : String(Math.round(s.humidity)), el('small', {}, '%'));
-  const set = s.setting || 'waiting';
+  const set = s.paused ? 'paused at its own target' : s.setting || 'waiting';
   $('#setting').textContent = set[0].toUpperCase() + set.slice(1);
   const goal = Math.round(d.goal ?? s.target);
   $('#goal').textContent = goal === s.target ? `Target ${s.target}%` : `Aiming for ${goal}%, target ${s.target}%`;

@@ -24,12 +24,15 @@ class Store:
         os.chmod(path, 0o600)
         self.db.execute("pragma journal_mode=wal")
         self.db.executescript(SCHEMA)
+        if "raw" not in {c[1] for c in self.db.execute("pragma table_info(samples)")}:
+            # Older readings may count a paused humidifier as misting. Keep them, but don't learn from them.
+            self.db.executescript("begin; alter table samples add column raw text; update samples set ok=0; commit;")
         if not self.db.execute("select 1 from rules").fetchone():
             self.add_rules(default_rules(), "app", "Starting point", "active")
 
-    def add_sample(self, s: Sample, goal: float | None):
-        self.db.execute("insert or replace into samples values(?,?,?,?,?,?)",
-                        (s.ts, s.rh, s.mist, s.warm, int(s.ok), goal))
+    def add_sample(self, s: Sample, goal: float | None, raw: dict | None = None):
+        self.db.execute("insert or replace into samples(ts,rh,mist,warm,ok,goal,raw) values(?,?,?,?,?,?,?)",
+                        (s.ts, s.rh, s.mist, s.warm, int(s.ok), goal, json.dumps(raw) if raw else None))
 
     def samples(self, since: float) -> list[Sample]:
         return [Sample(t, r, m, w, bool(o)) for t, r, m, w, o in self.db.execute(
