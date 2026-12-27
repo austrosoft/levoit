@@ -10,7 +10,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from .control import Decision, Memory, decide, label, simulate
-from .device import DeviceError, Reading
+from .device import ALERT, DeviceError, Reading
 from .model import SETTINGS, RoomModel, Sample, noise
 from .rules import Rules
 from .store import Store
@@ -32,6 +32,9 @@ class Service:
         self.error: str | None = None
         self.mismatch = 0
         self.guarded = store.get("guarded")
+        # What we changed on the humidifier's display and night light, so it can be put back.
+        self.lit = {"dark": False, "display_off": False, "light_before": None, **store.get("lit", {})}
+        self.lit_problem: str | None = None
         self.lock = asyncio.Lock()
 
     def now(self) -> datetime:
@@ -59,7 +62,50 @@ class Service:
         if not getattr(self.device, "ready", True):  # nobody has signed in to VeSync yet
             return
         async with self.lock:
+            before = self.reading
             await self._tick()
+            if self.reading is not before:  # only on a fresh reading
+                await self._lights()
+
+    async def _lights(self):
+        """Display and night light. Acts once per change, so whatever someone sets by hand in between stays.
+        While only watching, all it does is undo its own changes."""
+        r, rules, was = self.reading, self.store.rules(), dict(self.lit)
+        if not r:
+            return
+        dark = rules.at(self.now())[0].display_off
+        glow = (self.controlling and r.tank_empty
+                and (rules.tank_light == "always" or rules.tank_light == "not_dark" and not dark))
+        dark = dark and self.controlling
+        problem = None
+        try:
+            if dark and not self.lit["dark"]:
+                if r.display:
+                    await self.device.set_display(False)
+                self.lit.update(dark=True, display_off=bool(r.display))
+            elif not dark and self.lit["dark"]:
+                if self.lit["display_off"]:
+                    await self.device.set_display(True)
+                self.lit.update(dark=False, display_off=False)
+        except DeviceError as e:
+            problem = f"Display could not be switched ({e})"
+        try:
+            if glow and not self.lit["light_before"]:
+                if r.light:
+                    await self.device.set_light(ALERT)
+                    self.lit["light_before"] = r.light
+                else:
+                    problem = problem or "Tank light not possible: the humidifier doesn't report its night light"
+            elif not glow and self.lit["light_before"]:
+                await self.device.set_light(self.lit["light_before"])
+                self.lit["light_before"] = None
+        except DeviceError as e:
+            problem = problem or f"Night light could not be switched ({e})"
+        if problem and problem != self.lit_problem:  # tried again on every reading, but said once
+            self.store.event("info", problem)
+        self.lit_problem = problem
+        if self.lit != was:
+            self.store.put("lit", self.lit)
 
     async def _tick(self):
         now = self.now()
@@ -173,6 +219,7 @@ class Service:
             self.store.put("controlling", False)
             self.set_override(None)
             self.store.event("info", "Handed back to the humidifier's own auto mode")
+            await self._lights()
 
     async def manual(self, mist: int, warm: int, minutes: int, by: str = "you"):
         limits = self.store.rules().limits
@@ -217,7 +264,9 @@ class Service:
             "controlling": self.controlling, "mode": rules.mode, "error": self.error,
             "humidity": r and r.rh, "setting": r and label(*r.setting), "mist": r and r.setting[0],
             "warm": r and r.setting[1], "paused": bool(r and r.paused), "tank_empty": bool(r and r.tank_empty),
-            "tank_lifted": bool(r and r.tank_lifted), "read_at": self.read_at,
+            "tank_lifted": bool(r and r.tank_lifted), "display_on": r and r.display,
+            "night_light_on": r and r.light and r.light["on"],
+            "read_at": self.read_at,
             "period": p.name, "target": p.target, "floor": p.floor, "next_period": n.name,
             "next_at": ns.timestamp(), "override": self.override, "boost_until": self.mem.boost_until,
             "decision": d and d.dict(), "local_time": self.now().strftime("%a %H:%M"),

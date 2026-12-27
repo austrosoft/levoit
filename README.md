@@ -12,6 +12,8 @@ behaves, plans ahead, and picks the quietest setting that does the job.
 - **Boost on sudden drops**, such as an open window.
 - **Fills up before bed**, so the night needs less.
 - **Knows when to give up.** If humidity levels off below the target, it holds the best realistic level, or stays quiet if you prefer that at night. It tries again later.
+- **Dark at night.** The humidifier's own display goes off for the periods you choose and comes back on afterwards.
+- **Empty-tank light.** The night light glows red when the tank is empty, by default not at night. Afterwards it goes back to how you had it.
 - **Comfort mode.** No fixed target, just the best balance of humidity and noise for the hour.
 - **Claude can help.** It can read the history, test rule changes in a simulation and suggest them. You approve, unless you allow direct changes. Your hard limits stay yours.
 
@@ -22,6 +24,7 @@ It starts by only watching. Nothing is sent to the humidifier until you tap **Ta
 - VeSync has no local or official public API for this. It uses [pyvesync](https://github.com/webdjoe/pyvesync), which talks to VeSync's cloud. A change on their side can break it.
 - Turn off schedules and timers in the VeSync app, or the two will compete. Changes made on the device or in VeSync are left alone for an hour.
 - If this service stops, the humidifier stays on its last setting. As a safety net the app asks the device to stop itself at your ceiling. The manual describes that stop for auto mode only, so whether it also works while this app is in control is still to be tested.
+- The display and night light commands come from pyvesync and are still to be tested on the real humidifier. The library sends at least 40% brightness for the light, so it may be bright in a dark room.
 - Noise scores are relative, not decibels.
 
 ## Run it
