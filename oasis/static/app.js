@@ -6,7 +6,7 @@ const clone = o => JSON.parse(JSON.stringify(o));
 
 async function api(path, body, method) {
   const r = await fetch('/api/' + path, body === undefined && !method ? {} : { method: method || 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) });
-  if (r.status === 401 && path !== 'login') { show(false); throw new Error('Sign in first'); }
+  if (r.status === 401 && path !== 'login') { await signedOut(); throw new Error('Sign in first'); }
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'That did not work');
   return d;
@@ -16,13 +16,17 @@ async function act(btn, fn) {
   toast(''); btn.disabled = true;
   try { await fn(); await load(); } catch (e) { toast(e.message); } finally { btn.disabled = false; }
 }
-function show(ok) { $('#app').hidden = $('#nav').hidden = !ok; $('#login').hidden = ok; }
+function show(ok) { $('#app').hidden = $('#nav').hidden = !ok; $('#login').hidden = $('#setup').hidden = true; }
+async function signedOut() {
+  const { setup, can_store } = await fetch('/api/hello').then(r => r.json());
+  show(false); $(setup ? '#setup' : '#login').hidden = false; $('#noStore').hidden = can_store;
+}
 
 async function load() {
   S = await api('state?hours=' + hours); tz = S.tz; show(true);
   now(); drawChart(); reach(); log(); proposal();
   if (!draft) rulesForm();
-  $('#noKey').hidden = S.chat; $('#ask').hidden = $('#ideas').hidden = !S.chat;
+  $('#noKey').hidden = S.chat; $('#vesyncBox').hidden = S.demo; $('#ask').hidden = $('#ideas').hidden = !S.chat;
 }
 
 function now() {
@@ -185,6 +189,16 @@ $('#manualBtn').onclick = e => {
 };
 const draftChanged = () => draft && JSON.stringify(draft) !== JSON.stringify(S.rules);
 $('#login').onsubmit = async e => { e.preventDefault(); $('#loginErr').textContent = ''; try { await api('login', { password: $('#pw').value }); $('#pw').value = ''; await load(); } catch (x) { $('#loginErr').textContent = x.message; } };
+
+const loginForm = (id, path, done) => $(id).onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target, b = f.querySelector('button'), msg = f.querySelector('[role=alert]'), t = b.textContent;
+  msg.textContent = ''; b.disabled = true; b.textContent = 'Checking with VeSync…';
+  try { await api(path, Object.fromEntries(new FormData(f))); f.reset(); done(); await load(); }
+  catch (x) { msg.textContent = x.message; } finally { b.disabled = false; b.textContent = t; }
+};
+loginForm('#setup', 'setup', () => {});
+loginForm('#vesync', 'vesync', () => { $('#vesyncBox').open = false; toast('VeSync login saved.'); });
 
 // --- chat
 const bubble = (r, t) => { const m = el('div', { className: 'msg ' + r }, t); $('#msgs').append(m); m.scrollIntoView({ block: 'nearest' }); return m; };

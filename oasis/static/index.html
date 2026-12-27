@@ -52,7 +52,7 @@ td:first-child,th:first-child{text-align:left}
 .f:first-of-type{border:0}.f label,.f>span:first-child{flex:1}.f small{display:block;color:var(--dim);font-size:13px}
 .step{display:flex;align-items:center}.step button{width:44px;min-height:44px;padding:0;font-size:20px;background:var(--bg)}
 .step output{min-width:62px;text-align:center;font-variant-numeric:tabular-nums}
-select,input[type=time],input[type=text],input[type=password],textarea{background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:9px 10px;min-height:44px;max-width:180px;min-width:0}
+select,input[type=time],input[type=text],input[type=password],input[type=email],textarea{background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:9px 10px;min-height:44px;max-width:180px;min-width:0}
 input[type=checkbox]{width:24px;height:24px;accent-color:var(--mist)}
 .card>.f input[type=text]{font-weight:600;flex:1}.card>.f input[type=time]{flex:0 0 128px}
 summary{cursor:pointer;padding:10px 0;color:var(--dim)}
@@ -60,13 +60,25 @@ summary{cursor:pointer;padding:10px 0;color:var(--dim)}
 #save .row{margin:0}
 .msg{white-space:pre-wrap;margin:14px 0;max-width:92%}.msg.user{margin-left:auto;background:var(--card);padding:10px 14px;border-radius:14px;width:fit-content}
 #ask{display:flex;gap:10px;align-items:flex-end;margin-top:16px}#ask textarea{flex:1;max-width:none;resize:none}
-#login{padding-top:20vh}#login input{width:100%;max-width:none;margin:14px 0 12px}
+#login{padding-top:20vh}#login input{margin:14px 0 12px}
+#login input,.login input{width:100%;max-width:none}
+.login label{display:block;margin:16px 0 6px;color:var(--dim);font-size:14px}.login button{margin-top:20px}.login [role=alert]{margin-top:12px}
 </style>
 </head>
 <body>
 <main>
 <form id="login" hidden><h1>Humidifier</h1><label class="small dim" for="pw">Password</label>
 <input id="pw" type="password" autocomplete="current-password" required><button class="main">Sign in</button><p id="loginErr" role="alert" class="small"></p></form>
+
+<form id="setup" class="login" hidden><h1>Set up your humidifier</h1>
+<p class="small dim" style="margin-top:8px">You do this once. The VeSync login is stored encrypted on your server so the humidifier keeps running overnight.</p>
+<p id="noStore" class="note" hidden>First add a STORAGE_KEY variable in Railway, at least 32 random characters. It encrypts your VeSync login. Then reload this page.</p>
+<label for="code">Setup code, from the server log in Railway</label><input id="code" name="code" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="xxxx-xxxx-xxxx" required>
+<label for="semail">VeSync email</label><input id="semail" name="email" type="email" autocomplete="off" required maxlength="200">
+<label for="svpw">VeSync password</label><input id="svpw" name="vesync_password" type="password" autocomplete="off" required maxlength="200">
+<label for="scountry">Country of the VeSync account, two letters</label><input id="scountry" name="country" type="text" value="CH" pattern="[A-Za-z]{2}" maxlength="2" autocapitalize="characters" autocomplete="off" required>
+<label for="newpw">New password for this app, at least 12 characters</label><input id="newpw" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="200" required>
+<button class="main">Set up</button><p role="alert" class="small"></p></form>
 
 <div id="app" hidden>
 <p id="toast" role="status" class="note" hidden></p>
@@ -93,6 +105,11 @@ summary{cursor:pointer;padding:10px 0;color:var(--dim)}
   <h1>Rules</h1>
   <div id="rules"></div>
   <div id="save" hidden><div id="tried"></div><div class="row"><button id="try">Try it</button><button id="undo">Undo</button><button id="apply" class="main">Save</button></div></div>
+  <details id="vesyncBox"><summary>Change VeSync login</summary><form id="vesync" class="login">
+<label for="vemail">VeSync email</label><input id="vemail" name="email" type="email" autocomplete="off" required maxlength="200">
+<label for="vvpw">VeSync password</label><input id="vvpw" name="vesync_password" type="password" autocomplete="off" required maxlength="200">
+<label for="vcountry">Country of the VeSync account, two letters</label><input id="vcountry" name="country" type="text" value="CH" pattern="[A-Za-z]{2}" maxlength="2" autocapitalize="characters" autocomplete="off" required>
+<button class="main">Save login</button><p role="alert" class="small"></p></form></details>
 </section>
 <section id="v-claude" hidden>
   <h1>Claude</h1>

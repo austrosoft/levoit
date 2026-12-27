@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -20,6 +21,7 @@ class Store:
     def __init__(self, path: str):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        os.chmod(path, 0o600)
         self.db.execute("pragma journal_mode=wal")
         self.db.executescript(SCHEMA)
         if not self.db.execute("select 1 from rules").fetchone():
@@ -79,6 +81,9 @@ class Store:
 
     def put(self, k: str, v):
         self.db.execute("insert or replace into kv values(?,?)", (k, json.dumps(v)))
+
+    def delete(self, k: str):
+        self.db.execute("delete from kv where k=?", (k,))
 
     def prune(self):
         self.db.execute("delete from samples where ts<?", (time.time() - 90 * 86400,))

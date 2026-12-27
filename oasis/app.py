@@ -2,9 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac
-import json
 import logging
 import os
 import time
@@ -19,6 +16,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, Field, ValidationError
 
 from . import claude
+from .account import MIN_KEY, MIN_PASSWORD, Account
 from .device import DemoHumidifier, DeviceError, VeSyncHumidifier
 from .rules import Rules
 from .service import Service
@@ -31,24 +29,20 @@ env = os.environ.get
 STATIC = Path(__file__).parent / "static"
 
 DEMO = env("DEMO") == "1"
-PASSWORD = env("APP_PASSWORD", "")
 MCP_TOKEN = env("MCP_TOKEN", "")
 API_KEY = env("ANTHROPIC_API_KEY", "")
 MODEL = env("CLAUDE_MODEL", "claude-sonnet-5-6")
 CHECK_HOURS = {int(h) for h in env("CHECK_IN_HOURS", "9,21").split(",") if h.strip()}
 
-if not DEMO:
-    if len(PASSWORD) < 12:
-        raise SystemExit("Set APP_PASSWORD to at least 12 characters")
-    if not (env("VESYNC_EMAIL") and env("VESYNC_PASSWORD")):
-        raise SystemExit("Set VESYNC_EMAIL and VESYNC_PASSWORD")
 if MCP_TOKEN and len(MCP_TOKEN) < 32:
     raise SystemExit("MCP_TOKEN must be at least 32 characters")
 
 store = Store(env("DB_PATH", "data/oasis.db"))
-device = DemoHumidifier() if DEMO else VeSyncHumidifier(
-    env("VESYNC_EMAIL"), env("VESYNC_PASSWORD"), env("VESYNC_COUNTRY", "CH"), env("VESYNC_DEVICE") or None)
+account = Account(store, env("STORAGE_KEY", ""), env("RESET_LOGIN", ""))
+device = DemoHumidifier() if DEMO else VeSyncHumidifier(account.vesync, env("VESYNC_DEVICE") or None)
 svc = Service(store, device, env("TZ_NAME", "Europe/Zurich"), int(env("POLL_SECONDS", "120")))
+if account.data and not device.ready and not DEMO:
+    svc.error = "The stored VeSync login cannot be opened. Check STORAGE_KEY, or enter the login again under Rules"
 
 
 # --- MCP: the same tools for Claude in the Claude app
@@ -119,6 +113,8 @@ async def check_ins():
 
 @asynccontextmanager
 async def lifespan(_):
+    if account.code and not DEMO:
+        log.warning("Not set up yet. Open the app and enter this setup code: %s", account.code)
     tasks = [asyncio.create_task(svc.run())]
     if API_KEY:
         tasks.append(asyncio.create_task(check_ins()))
@@ -147,36 +143,90 @@ async def headers(req: Request, nxt):
     return r
 
 
-# --- login: one password, a signed cookie, a brake on guessing
+# --- first-time setup and login: one password, a signed cookie, a brake on guessing
 
-KEY = hashlib.sha256(b"session:" + PASSWORD.encode()).digest()
 fails: list[float] = []
 
 
-def sign(exp: int) -> str:
-    return f"{exp}.{hmac.new(KEY, str(exp).encode(), 'sha256').hexdigest()}"
-
-
 def owner(req: Request):
-    if DEMO:
-        return
-    c = req.cookies.get("session", "")
-    exp = c.split(".")[0]
-    if not (exp.isdigit() and int(exp) > time.time() and hmac.compare_digest(c.encode(), sign(int(exp)).encode())):
+    if not DEMO and not account.session_ok(req.cookies.get("session", "")):
         raise HTTPException(401, "Sign in first")
 
 
-@app.post("/api/login")
+def real_only():
+    if DEMO:
+        raise HTTPException(404, "Not in the demo")
+
+
+def start_session(resp: Response):
+    age = 180 * 86400
+    resp.set_cookie("session", account.sign(int(time.time()) + age), max_age=age, httponly=True, secure=True,
+                    samesite="strict")
+
+
+def can_store():
+    if not account.can_store:
+        raise HTTPException(503, f"First set STORAGE_KEY on the server, at least {MIN_KEY} random characters. "
+                                 "It encrypts your VeSync login.")
+
+
+class VeSyncLogin(BaseModel):
+    email: str = Field(min_length=3, max_length=200)
+    vesync_password: str = Field(min_length=1, max_length=200)
+    country: str = Field(default="CH", pattern="^[A-Za-z]{2}$")
+
+    @property
+    def login(self) -> tuple[str, str, str]:
+        return self.email.strip(), self.vesync_password, self.country.upper()
+
+
+class Setup(VeSyncLogin):
+    code: str = Field(max_length=100)
+    password: str = Field(max_length=200)
+
+
+@app.get("/api/hello")
+async def hello():
+    return {"setup": not DEMO and account.data is None, "can_store": account.can_store}
+
+
+@app.post("/api/setup", dependencies=[Depends(real_only), Depends(can_store)])
+async def setup(s: Setup, resp: Response):
+    if account.data:
+        raise HTTPException(409, "Already set up. Reload and sign in.")
+    if not account.code_ok(s.code):
+        raise HTTPException(403, "Wrong setup code. Use the newest one in the server log.")
+    if len(s.password) < MIN_PASSWORD:
+        raise HTTPException(422, f"The app password needs at least {MIN_PASSWORD} characters")
+    await device.sign_in(*s.login)
+    if account.data:  # a second request finished first
+        raise HTTPException(409, "Already set up. Reload and sign in.")
+    account.create(s.password, s.login)
+    start_session(resp)
+    await svc.tick()
+    return {"ok": True}
+
+
+@app.post("/api/login", dependencies=[Depends(real_only)])
 async def login(resp: Response, password: str = Body(embed=True, max_length=200)):
     global fails
+    if not account.data:
+        raise HTTPException(409, "Not set up yet. Reload the page.")
     fails = [t for t in fails if t > time.time() - 900]
     if len(fails) >= 10:
         raise HTTPException(429, "Too many attempts. Try again in 15 minutes.")
-    if not hmac.compare_digest(password.encode(), PASSWORD.encode()):
+    if not account.password_ok(password):
         fails.append(time.time())
         raise HTTPException(401, "Wrong password")
-    age = 180 * 86400
-    resp.set_cookie("session", sign(int(time.time()) + age), max_age=age, httponly=True, secure=True, samesite="strict")
+    start_session(resp)
+    return {"ok": True}
+
+
+@app.post("/api/vesync", dependencies=[Depends(real_only), Depends(owner), Depends(can_store)])
+async def change_vesync(v: VeSyncLogin):
+    await device.sign_in(*v.login)
+    account.set_vesync(v.login)
+    await svc.tick()
     return {"ok": True}
 
 

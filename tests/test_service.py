@@ -121,23 +121,108 @@ def test_claude_proposes_but_cannot_touch_limits(svc):
     assert t["by_period"]
 
 
-def test_login(tmp_path, monkeypatch):
+PW = "correct horse battery"
+FORM = {"email": "a@example.com", "vesync_password": "x", "country": "ch", "password": PW}
+
+
+@pytest.fixture
+def web(tmp_path, monkeypatch):
+    """Starts the real app without a lifespan, and with VeSync faked."""
     from fastapi.testclient import TestClient
-    for k, v in {"APP_PASSWORD": "correct horse battery", "VESYNC_EMAIL": "a@example.com", "VESYNC_PASSWORD": "x",
-                 "DB_PATH": str(tmp_path / "a.db"), "DEMO": "0", "MCP_TOKEN": "", "ANTHROPIC_API_KEY": ""}.items():
-        monkeypatch.setenv(k, v)
-    import oasis.app as m
-    m = importlib.reload(m)
-    c = TestClient(m.app, base_url="https://testserver")  # no lifespan: nothing contacts VeSync
-    assert c.get("/healthz").status_code == 200
-    for method, path in (("GET", "/api/state"), ("POST", "/api/do/boost"), ("PUT", "/api/rules"), ("POST", "/api/chat")):
+
+    from oasis.device import VeSyncHumidifier
+
+    async def connect(self):
+        if self._args[1] == "bad":
+            raise DeviceError("VeSync refused the sign-in")
+        self._dev = object()
+
+    async def read(self):
+        return Reading(42, True, 3, 0, "manual", False, False)
+    monkeypatch.setattr(VeSyncHumidifier, "_connect", connect)
+    monkeypatch.setattr(VeSyncHumidifier, "read", read)
+
+    def start(**env):
+        for k, v in {"DB_PATH": str(tmp_path / "a.db"), "DEMO": "0", "MCP_TOKEN": "", "ANTHROPIC_API_KEY": "",
+                     "RESET_LOGIN": "", "STORAGE_KEY": "k" * 32, **env}.items():
+            monkeypatch.setenv(k, v)
+        import oasis.app as m
+        m = importlib.reload(m)
+        return m, TestClient(m.app, base_url="https://testserver")
+    return start
+
+
+def test_setup_needs_the_code_from_the_log(web):
+    m, c = web()
+    assert c.get("/healthz").status_code == 200 and c.get("/api/hello").json()["setup"] is True
+    assert not m.device.ready and c.get("/api/state").status_code == 401
+    assert c.post("/api/login", json={"password": ""}).status_code == 409
+    for code in ("", "aaaa-aaaa-aaaa", "é"):
+        assert c.post("/api/setup", json={**FORM, "code": code}).status_code == 403
+    ok = {**FORM, "code": m.account.code}
+    assert c.post("/api/setup", json={**ok, "password": "short"}).status_code == 422
+    assert c.post("/api/setup", json={**ok, "vesync_password": "bad"}).status_code == 503
+    assert m.account.data is None and not m.device.ready
+    assert c.post("/api/setup", json={**ok, "code": ok["code"].upper().replace("-", " ")}).status_code == 200
+    assert c.get("/api/state").json()["status"]["humidity"] == 42
+    c.cookies.clear()
+    assert c.post("/api/setup", json=ok).status_code == 409  # cannot be claimed twice
+    assert c.get("/api/state").status_code == 401
+
+
+def test_setup_survives_a_restart_and_can_be_reset(web, tmp_path):
+    m, c = web()
+    assert c.post("/api/setup", json={**FORM, "code": m.account.code}).status_code == 200
+    cookie = c.cookies["session"]
+    raw = b"".join(p.read_bytes() for p in tmp_path.glob("a.db*"))
+    assert PW.encode() not in raw and b"a@example.com" not in raw
+    assert (tmp_path / "a.db").stat().st_mode & 0o077 == 0
+    m, c = web()
+    c.cookies.set("session", cookie)
+    assert m.device.ready and m.account.vesync == ("a@example.com", "x", "CH") and m.account.code is None
+    assert c.get("/api/state").status_code == 200
+    m, c = web(RESET_LOGIN="1")
+    c.cookies.set("session", cookie)
+    assert c.get("/api/hello").json()["setup"] is True and c.get("/api/state").status_code == 401
+    assert c.post("/api/setup", json={**FORM, "code": m.account.code}).status_code == 200
+    m, c = web(RESET_LOGIN="1")  # the same value does not reset again
+    assert c.get("/api/hello").json()["setup"] is False
+
+
+def test_login(web):
+    m, c = web()
+    assert c.post("/api/setup", json={**FORM, "code": m.account.code}).status_code == 200
+    c.cookies.clear()
+    for method, path in (("GET", "/api/state"), ("POST", "/api/do/boost"), ("PUT", "/api/rules"),
+                         ("POST", "/api/chat"), ("POST", "/api/vesync")):
         assert c.request(method, path, json={}).status_code == 401
     c.cookies.set("session", f"{int(time.time()) + 999}.{'0' * 64}")
     assert c.get("/api/state").status_code == 401
     c.cookies.clear()
     assert c.post("/api/login", json={"password": "wrong"}).status_code == 401
-    assert c.post("/api/login", json={"password": "correct horse battery"}).status_code == 200
+    assert c.post("/api/login", json={"password": PW}).status_code == 200
     assert c.get("/api/state").status_code == 200
+    new = {"email": "b@example.com", "vesync_password": "bad", "country": "DE"}
+    assert c.post("/api/vesync", json=new).status_code == 503
+    assert m.device._args == m.account.vesync == ("a@example.com", "x", "CH")
+    assert c.post("/api/vesync", json={**new, "vesync_password": "y"}).status_code == 200
+    assert m.device._args == m.account.vesync == ("b@example.com", "y", "DE")
     for _ in range(10):
         c.post("/api/login", json={"password": "wrong"})
-    assert c.post("/api/login", json={"password": "correct horse battery"}).status_code == 429
+    assert c.post("/api/login", json={"password": PW}).status_code == 429
+
+
+def test_vesync_login_needs_its_key(web):
+    m, c = web(STORAGE_KEY="")
+    assert c.post("/api/setup", json={**FORM, "code": m.account.code}).status_code == 503
+    assert m.account.data is None
+    m, c = web()
+    assert c.post("/api/setup", json={**FORM, "code": m.account.code}).status_code == 200
+    for key in ("", "z" * 32):  # lost or changed: the app still opens and says what to do
+        m, c = web(STORAGE_KEY=key)
+        assert not m.device.ready
+        assert c.post("/api/login", json={"password": PW}).status_code == 200
+        assert "STORAGE_KEY" in c.get("/api/state").json()["status"]["error"]
+    new = {"email": "a@example.com", "vesync_password": "y", "country": "CH"}
+    assert c.post("/api/vesync", json=new).status_code == 200
+    assert m.account.vesync[1] == "y" and c.get("/api/state").json()["status"]["error"] is None
