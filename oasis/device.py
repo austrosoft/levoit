@@ -34,14 +34,30 @@ class Reading:
 class VeSyncHumidifier:
     """All calls go through the cloud. There is no local API."""
 
-    def __init__(self, email: str, password: str, country: str = "CH", name: str | None = None):
-        self._args, self._want = (email, password, country), name
+    def __init__(self, login: tuple[str, str, str] | None = None, name: str | None = None):
+        self._args, self._want = login, name  # login: email, password, country
         self._mgr = self._dev = None
         self._lock = asyncio.Lock()
+
+    @property
+    def ready(self) -> bool:
+        return self._args is not None
+
+    async def sign_in(self, email: str, password: str, country: str):
+        """Switch to this login if it works, otherwise keep the old one."""
+        async with self._lock:
+            old, self._args = self._args, (email, password, country)
+            try:
+                await self._guarded(self._connect)
+            except BaseException:
+                self._args, self._dev = old, None
+                raise
 
     async def _connect(self):
         from pyvesync import VeSync
 
+        if self._args is None:
+            raise DeviceError("Not signed in to VeSync yet")
         await self.close()
         email, password, country = self._args
         mgr = VeSync(email, password, country_code=country)
@@ -57,18 +73,27 @@ class VeSyncHumidifier:
         log.info("Connected to a %s", self._dev.device_type)
 
     async def _call(self, fn):
+        async def go():
+            if self._dev is None:
+                await self._connect()
+            return await fn(self._dev)
         async with self._lock:
-            try:
-                async with asyncio.timeout(45):
-                    if self._dev is None:
-                        await self._connect()
-                    return await fn(self._dev)
-            except DeviceError:
-                raise
-            except Exception as e:  # the library raises many kinds; reconnect next time
-                self._dev = None
-                # Only the type: messages could carry account details into the log.
-                raise DeviceError(f"VeSync: {type(e).__name__}") from e
+            return await self._guarded(go)
+
+    async def _guarded(self, fn):
+        from pyvesync.utils.errors import VeSyncLoginError
+
+        try:
+            async with asyncio.timeout(45):
+                return await fn()
+        except DeviceError:
+            raise
+        except Exception as e:  # the library raises many kinds; reconnect next time
+            self._dev = None
+            if isinstance(e, VeSyncLoginError):
+                raise DeviceError("VeSync refused the sign-in. Check the email, password and country") from e
+            # Only the type: messages could carry account details into the log.
+            raise DeviceError(f"VeSync: {type(e).__name__}") from e
 
     async def read(self) -> Reading:
         async def go(d):

@@ -56,6 +56,8 @@ class Service:
         self.error = text
 
     async def tick(self):
+        if not getattr(self.device, "ready", True):  # nobody has signed in to VeSync yet
+            return
         async with self.lock:
             await self._tick()
 

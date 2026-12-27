@@ -35,15 +35,25 @@ DEMO=1 uvicorn oasis.app:app
 
 For the real thing, deploy the Dockerfile with a volume at `/data` and exactly one instance.
 
+Set one variable, `STORAGE_KEY`: at least 32 random characters, for example from a password generator. It encrypts the stored VeSync login.
+
+Then open the app and set it up. You enter:
+
+1. **The setup code** from the server log. The address is public, so this proves the server is yours. It changes on every restart until setup is done.
+2. **Your VeSync login.** It is checked right away.
+3. **A new password for this app**, at least 12 characters. Your phone then stays signed in for 180 days.
+
+The app password is stored as a hash. The VeSync login is encrypted in the database with `STORAGE_KEY`, which is kept outside the volume. A copy of the volume or a backup is therefore not enough to read it. Someone who can see both the volume and the variables, or who controls the running service, still can: the server has to open it by itself after a restart. If the key is lost or changed, enter the VeSync login again.
+
+The other variables are optional:
+
 | Variable | |
 |---|---|
-| `VESYNC_EMAIL`, `VESYNC_PASSWORD` | Your VeSync login. Required |
-| `APP_PASSWORD` | Password for this app, at least 12 characters. Required |
-| `VESYNC_COUNTRY` | Country of the VeSync account. Default `CH` |
 | `VESYNC_DEVICE` | Name of the humidifier in VeSync, if you have several |
 | `TZ_NAME` | Default `Europe/Zurich` |
 | `ANTHROPIC_API_KEY` | Turns on the in-app chat and the comfort mode check-ins. Billed by usage |
 | `CLAUDE_MODEL`, `CHECK_IN_HOURS` | Defaults `claude-sonnet-5-6` and `9,21` |
+| `RESET_LOGIN` | Forgot the app password? Set this to any new value: it clears the logins once and logs a new setup code. History and rules stay |
 | `MCP_TOKEN` | At least 32 random characters. Turns on the MCP server |
 
 **Use it from the Claude app instead:** set `MCP_TOKEN` and add `https://<your-domain>/mcp/<token>` as a custom connector. Anyone with that address can use it, so treat it like a password.
