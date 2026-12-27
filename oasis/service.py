@@ -77,7 +77,7 @@ class Service:
             return self._problem("No humidity reading")
         rules = self.store.rules()
         self.store.add_sample(Sample(ts, r.rh, *r.setting, not blocked),
-                              self.decision.goal if self.decision and self.controlling else None)
+                              self.decision.goal if self.decision and self.controlling else None, r.raw)
 
         if ts - self.fitted > 1800:
             hist = self.store.samples(ts - 14 * 86400)
@@ -149,7 +149,7 @@ class Service:
     def _shown(self, mist: int, warm: int):
         """Show the new setting right away, before the next reading confirms it."""
         if self.reading:
-            self.reading = replace(self.reading, on=mist > 0, mist=mist, warm=warm, mode="manual")
+            self.reading = replace(self.reading, on=mist > 0, mist=mist, warm=warm, mode="manual", paused=False)
 
     # --- actions
 
@@ -216,7 +216,7 @@ class Service:
         return {
             "controlling": self.controlling, "mode": rules.mode, "error": self.error,
             "humidity": r and r.rh, "setting": r and label(*r.setting), "mist": r and r.setting[0],
-            "warm": r and r.setting[1], "tank_empty": bool(r and r.tank_empty),
+            "warm": r and r.setting[1], "paused": bool(r and r.paused), "tank_empty": bool(r and r.tank_empty),
             "tank_lifted": bool(r and r.tank_lifted), "read_at": self.read_at,
             "period": p.name, "target": p.target, "floor": p.floor, "next_period": n.name,
             "next_at": ns.timestamp(), "override": self.override, "boost_until": self.mem.boost_until,

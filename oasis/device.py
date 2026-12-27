@@ -25,10 +25,13 @@ class Reading:
     mode: str
     tank_empty: bool
     tank_lifted: bool
+    paused: bool = False  # on, but its own auto mode has stopped the mist
+    raw: dict | None = None  # what the device reported, kept so old readings can be reinterpreted
 
     @property
     def setting(self) -> tuple[int, int]:
-        return (self.mist, self.warm) if self.on and self.mist else (0, 0)
+        """What is really coming out, not what is dialled in."""
+        return (self.mist, self.warm) if self.on and self.mist and not self.paused else (0, 0)
 
 
 class VeSyncHumidifier:
@@ -102,9 +105,17 @@ class VeSyncHumidifier:
             s = d.state
             if str(s.connection_status) not in ("online", "ConnectionStatus.ONLINE"):
                 raise DeviceError("The humidifier is offline or did not answer")
-            return Reading(s.humidity, str(s.device_status) == "on", s.mist_virtual_level or 0,
-                           (s.warm_mist_level or 0) if s.warm_mist_enabled else 0, str(s.mode or ""),
-                           bool(s.water_lacks), bool(s.water_tank_lifted))
+            on, mode = str(s.device_status) == "on", str(s.mode or "")
+            # In auto mode the device stops misting at its own target but keeps reporting the level it
+            # would use. With automatic stop switched off it carries on at low mist instead.
+            paused = on and mode == "auto" and bool(s.automatic_stop_config) and bool(s.auto_stop_target_reached)
+            raw = {"on": on, "mode": mode, "mist_virtual_level": s.mist_virtual_level, "mist_level": s.mist_level,
+                   "warm_enabled": s.warm_mist_enabled, "warm_level": s.warm_mist_level,
+                   "auto_stop": s.automatic_stop_config, "target_reached": s.auto_stop_target_reached,
+                   "auto_target": s.auto_target_humidity}
+            return Reading(s.humidity, on, s.mist_virtual_level or 0,
+                           (s.warm_mist_level or 0) if s.warm_mist_enabled else 0, mode,
+                           bool(s.water_lacks), bool(s.water_tank_lifted), paused, raw)
         return await self._call(go)
 
     async def apply(self, mist: int, warm: int) -> None:

@@ -2,12 +2,14 @@ import os
 os.environ.setdefault("DEMO", "1")
 import asyncio
 import importlib
+import json
 import time
 
 import pytest
 
 from oasis import claude
 from oasis.device import DeviceError, Reading
+from oasis.model import Sample
 from oasis.service import Service
 from oasis.store import Store
 
@@ -226,3 +228,54 @@ def test_vesync_login_needs_its_key(web):
     new = {"email": "a@example.com", "vesync_password": "y", "country": "CH"}
     assert c.post("/api/vesync", json=new).status_code == 200
     assert m.account.vesync[1] == "y" and c.get("/api/state").json()["status"]["error"] is None
+
+
+def vesync(**state):
+    """The real device class around a stand-in for the library's device."""
+    from types import SimpleNamespace
+    from oasis.device import VeSyncHumidifier
+
+    base = dict(humidity=46, device_status="on", mode="auto", mist_virtual_level=1, mist_level=1, warm_mist_enabled=True,
+                warm_mist_level=1, water_lacks=False, water_tank_lifted=False, automatic_stop_config=True,
+                auto_stop_target_reached=True, auto_target_humidity=48, connection_status="online")
+    s = SimpleNamespace(**{**base, **state})
+
+    async def get_details():
+        s.connection_status = "online"
+    h = VeSyncHumidifier(("a@example.com", "x", "CH"))
+    h._dev = SimpleNamespace(state=s, get_details=get_details)
+    return h
+
+
+@pytest.mark.parametrize("state, setting", [
+    ({}, (0, 0)),  # auto mode has reached its target and stopped the mist
+    ({"auto_stop_target_reached": False}, (1, 1)),
+    ({"automatic_stop_config": False}, (1, 1)),  # then it carries on at low mist
+    ({"mode": "manual"}, (1, 1)),
+    ({"device_status": "off"}, (0, 0)),
+])
+def test_paused_humidifier_is_not_counted_as_misting(state, setting):
+    assert go(vesync(**state).read()).setting == setting
+
+
+def test_pause_is_logged_as_no_mist_and_shown(svc):
+    svc.device = vesync()
+    go(svc.tick())
+    s = svc.store.samples(0)[-1]
+    assert (s.mist, s.warm, s.ok) == (0, 0, True) and svc.status()["paused"]
+    raw = json.loads(svc.store.db.execute("select raw from samples").fetchone()[0])
+    assert raw["mist_virtual_level"] == 1 and raw["target_reached"] is True
+
+
+def test_old_readings_survive_the_upgrade_but_are_not_learned_from(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old.db")
+    db = sqlite3.connect(path)
+    db.execute("create table samples(ts real primary key, rh real, mist int, warm int, ok int, goal real)")
+    db.execute("insert into samples values(1, 46, 1, 1, 1, null)")
+    db.commit()
+    db.close()
+    assert [(s.rh, s.mist, s.ok) for s in Store(path).samples(0)] == [(46, 1, False)]
+    st = Store(path)
+    st.add_sample(Sample(2, 46, 0, 0), None, {"on": True})
+    assert [s.ok for s in Store(path).samples(0)] == [False, True]  # only once, and readings survive a restart
