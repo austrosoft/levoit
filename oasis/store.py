@@ -13,6 +13,7 @@ SCHEMA = """
 create table if not exists samples(ts real primary key, rh real, mist int, warm int, ok int, goal real);
 create table if not exists events(id integer primary key, ts real, kind text, text text);
 create table if not exists rules(id integer primary key, ts real, author text, note text, body text, status text);
+create table if not exists weather(ts real primary key, temp real, dew real);
 create table if not exists kv(k text primary key, v text);
 """
 
@@ -43,6 +44,22 @@ class Store:
                                (since,)).fetchall()
         n = max(1, len(rows) // points)
         return [dict(zip(("ts", "rh", "mist", "warm", "ok", "goal"), r)) for r in rows[::-1][::n][::-1]]
+
+    def first_sample(self) -> float | None:
+        return self.db.execute("select min(ts) from samples").fetchone()[0]
+
+    def last_weather(self) -> float | None:
+        return self.db.execute("select max(ts) from weather").fetchone()[0]
+
+    def weather(self, since: float) -> list[tuple]:
+        return self.db.execute("select ts,temp,dew from weather where ts>=? order by ts", (since,)).fetchall()
+
+    def set_weather(self, rows: list[tuple], replace: bool = False):
+        self.db.execute("begin")
+        if replace:
+            self.db.execute("delete from weather")
+        self.db.executemany("insert or replace into weather values(?,?,?)", rows)
+        self.db.execute("commit")
 
     def event(self, kind: str, text: str):
         self.db.execute("insert into events(ts,kind,text) values(?,?,?)", (time.time(), kind, text[:500]))
@@ -91,3 +108,4 @@ class Store:
     def prune(self):
         self.db.execute("delete from samples where ts<?", (time.time() - 90 * 86400,))
         self.db.execute("delete from events where ts<?", (time.time() - 90 * 86400,))
+        self.db.execute("delete from weather where ts<?", (time.time() - 90 * 86400,))
