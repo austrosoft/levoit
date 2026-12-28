@@ -81,10 +81,11 @@ class Service:
         dark = dark and self.controlling
         problem = None
         try:
-            if dark and not self.lit["dark"]:
+            # A switched-off humidifier may report a dark display that lights up later: wait until it runs.
+            if dark and not self.lit["dark"] and r.on and r.display is not None:
                 if r.display:
                     await self.device.set_display(False)
-                self.lit.update(dark=True, display_off=bool(r.display))
+                self.lit.update(dark=True, display_off=r.display)
             elif not dark and self.lit["dark"]:
                 if self.lit["display_off"]:
                     await self.device.set_display(True)
@@ -197,7 +198,9 @@ class Service:
     def _shown(self, mist: int, warm: int):
         """Show the new setting right away, before the next reading confirms it."""
         if self.reading:
-            self.reading = replace(self.reading, on=mist > 0, mist=mist, warm=warm, mode="manual", paused=False)
+            r = self.reading
+            self.reading = replace(r, on=mist > 0, mist=mist, warm=warm, mode="manual", paused=False,
+                                   display=r.display if r.on == (mist > 0) else None)  # may have changed with it
 
     # --- actions
 

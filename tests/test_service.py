@@ -362,6 +362,25 @@ def test_display_that_was_off_stays_off(lit):
     assert lit.device.sent == []
 
 
+def test_display_goes_off_when_the_humidifier_starts_during_the_night(lit):
+    d = lit.device
+
+    async def f():
+        d.r, d.display = Reading(55, False, 0, 0, "manual", False, False), False  # at the ceiling, so off
+        lit.at(23)
+        await lit.take_control()
+        assert d.sent == []
+        lit.store.db.execute("delete from samples")
+        d.r = replace(d.r, rh=36)
+        lit.at(1, 2)
+        await lit.tick()
+        assert d.r.on and d.sent == []  # just switched on, its display not read yet
+        d.display = True
+        await lit.tick()
+        assert d.sent == [False]
+    go(f())
+
+
 @pytest.mark.parametrize("before", [BLUE, {**BLUE, "on": False}])
 def test_empty_tank_glows_and_the_old_light_comes_back(lit, before):
     d = lit.device
