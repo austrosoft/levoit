@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from .device import DeviceError
 from .rules import Rules
 from .service import Service
+from .weather import at
 
 GUIDE = """You tune a Levoit OasisMist 4.5L humidifier through its owner's own controller.
 The goal: keep humidity comfortable with as little noise as possible. Heating is by far the noisiest part.
@@ -20,7 +21,9 @@ Look at status, history and reach before suggesting anything. Always try_rules o
 your idea, and compare: humidity, minutes below the floor, heating minutes and noise score by period.
 Change one or two things at a time. Low model confidence means the simulation is a guess: say so.
 Noise scores are relative, not decibels. The sensor sits in the humidifier and reports whole percents, so
-don't read meaning into 1%. The `limits` block belongs to the owner and can't be changed by you.
+don't read meaning into 1%. Outdoor values, if there are any, are modelled for the area. Outdoor moisture (g/m³)
+matters more than temperature: dry outside air dries the room. `at_21` is that air's relative humidity once
+warmed to 21 °C. The room model doesn't use the weather, so call a link to it a guess unless many days show it. The `limits` block belongs to the owner and can't be changed by you.
 Be brief and plain. Ask when something depends on the owner's comfort, such as how a night actually felt."""
 
 RULES_SCHEMA = Rules.model_json_schema()
@@ -37,7 +40,7 @@ PATCH = {"type": "object", "description":
 
 TOOLS = [
     ("status", "Current humidity, setting, phase, reason, period and any problem.", _obj()),
-    ("history", "Humidity and settings over time, oldest first, plus recent events.",
+    ("history", "Humidity, settings and outdoor weather over time, oldest first, plus recent events.",
      _obj({"hours": {"type": "number", "minimum": 1, "maximum": 336}})),
     ("reach", "Where each setting would settle in this room, learned from its history, and how sure that is.", _obj()),
     ("rules", "The active rules, any open proposal, and what each field allows.", _obj()),
@@ -89,8 +92,11 @@ async def _call(svc: Service, name: str, a: dict) -> dict:
     if name == "history":
         since = time.time() - min(max(float(a.get("hours", 24)), 1), 336) * 3600
         fmt = lambda t: time_label(svc, t)  # noqa: E731
-        return {"columns": ["time", "humidity", "mist", "heat", "goal"],
-                "rows": [[fmt(h["ts"]), h["rh"], h["mist"], h["warm"], h["goal"]] for h in svc.store.history(since, 120)],
+        points = svc.weather.points(since)
+        outdoor = lambda t: [w["temp"], w["moisture"]] if (w := at(points, t)) else [None, None]  # noqa: E731
+        return {"columns": ["time", "humidity", "mist", "heat", "goal", "outdoor_temp_c", "outdoor_moisture_g_m3"],
+                "rows": [[fmt(h["ts"]), h["rh"], h["mist"], h["warm"], h["goal"], *outdoor(h["ts"])]
+                         for h in svc.store.history(since, 120)],
                 "events": [f"{fmt(e['ts'])} {e['text']}" for e in svc.store.events(40) if e["ts"] >= since]}
     if name == "reach":
         return svc.reach()

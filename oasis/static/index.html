@@ -87,6 +87,7 @@ summary{cursor:pointer;padding:10px 0;color:var(--dim)}
   <div class="now"><div id="rh"></div><div class="side"><b id="setting"></b><span id="goal" class="dim"></span></div></div>
   <p id="why"></p>
   <p id="alert" class="note" hidden></p>
+  <p id="outdoor" class="small dim" style="margin-top:8px" hidden></p>
   <div id="watch" class="card" hidden><p>Only watching for now. It learns how your room behaves, and changes nothing until you let it.</p>
     <div class="row"><button class="main" data-do="take_control">Take control</button></div></div>
   <div id="proposal" class="card" hidden><h1>Claude suggests a change</h1><p id="pwhy" style="margin:6px 0 10px"></p><div id="pdiff" class="small dim"></div>
@@ -105,6 +106,12 @@ summary{cursor:pointer;padding:10px 0;color:var(--dim)}
   <h1>Rules</h1>
   <div id="rules"></div>
   <div id="save" hidden><div id="tried"></div><div class="row"><button id="try">Try it</button><button id="undo">Undo</button><button id="apply" class="main">Save</button></div></div>
+  <details id="weatherBox"><summary>Weather outside</summary><form id="weather" class="login">
+<p class="small dim">Shows outdoor temperature and moisture next to your humidity. Only the place you enter goes to <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer" style="color:inherit">Open-Meteo</a>, which provides the data (CC BY 4.0). It changes nothing on the humidifier.</p>
+<p id="placeNow" class="small" style="margin-top:10px"></p>
+<label for="place">Town, district or postcode</label><input id="place" name="place" type="text" autocomplete="off" required maxlength="100">
+<label for="pcountry">Country, two letters</label><input id="pcountry" name="country" type="text" value="CH" pattern="[A-Za-z]{2}" maxlength="2" autocapitalize="characters" autocomplete="off" required>
+<div class="row"><button class="main">Save place</button><button type="button" id="noWeather" hidden>Switch off</button></div></form></details>
   <details id="vesyncBox"><summary>Change VeSync login</summary><form id="vesync" class="login">
 <label for="vemail">VeSync email</label><input id="vemail" name="email" type="email" autocomplete="off" required maxlength="200">
 <label for="vvpw">VeSync password</label><input id="vvpw" name="vesync_password" type="password" autocomplete="off" required maxlength="200">

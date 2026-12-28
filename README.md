@@ -14,6 +14,7 @@ behaves, plans ahead, and picks the quietest setting that does the job.
 - **Knows when to give up.** If humidity levels off below the target, it holds the best realistic level, or stays quiet if you prefer that at night. It tries again later.
 - **Comfort mode.** No fixed target, just the best balance of humidity and noise for the hour.
 - **Claude can help.** It can read the history, test rule changes in a simulation and suggest them. You approve, unless you allow direct changes. Your hard limits stay yours.
+- **Weather alongside.** Optional: enter your town or district under Rules, and outdoor temperature and moisture appear next to the humidity, past hours included. It is only shown, it doesn't steer anything.
 
 It starts by only watching. Nothing is sent to the humidifier until you tap **Take control**.
 
@@ -23,6 +24,7 @@ It starts by only watching. Nothing is sent to the humidifier until you tap **Ta
 - Turn off schedules and timers in the VeSync app, or the two will compete. Changes made on the device or in VeSync are left alone for an hour.
 - If this service stops, the humidifier stays on its last setting. As a safety net the app asks the device to stop itself at your ceiling. The manual describes that stop for auto mode only, so whether it also works while this app is in control is still to be tested.
 - Noise scores are relative, not decibels.
+- Weather comes from [Open-Meteo](https://open-meteo.com/) (CC BY 4.0, free for non-commercial use). It is modelled for the area, not measured at your window. Only the place you enter and its coordinates, rounded to about 1 km, are sent there. The place is kept in the app's database, not in the code.
 
 ## Run it
 

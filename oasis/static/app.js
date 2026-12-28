@@ -26,6 +26,7 @@ async function load() {
   S = await api('state?hours=' + hours); tz = S.tz; show(true);
   now(); drawChart(); reach(); log(); proposal();
   if (!draft) rulesForm();
+  outdoor();
   $('#noKey').hidden = S.chat; $('#vesyncBox').hidden = S.demo; $('#ask').hidden = $('#ideas').hidden = !S.chat;
 }
 
@@ -51,6 +52,15 @@ function now() {
   $('#manualBtn').textContent = s.override ? 'Back to automatic' : 'Set manually';
 }
 
+const wet = w => `${w.temp.toFixed(1).replace('-', '−')} °C, ${w.moisture.toFixed(1)} g/m³ of water`;
+function outdoor() {
+  const w = S.weather, n = w.now;
+  $('#outdoor').hidden = !n;
+  if (n) $('#outdoor').textContent = `Outside: ${wet(n)}. Warmed to 21 °C, that air would be at about ${n.at_21}% humidity.`;
+  $('#placeNow').textContent = w.place ? `Now using ${w.place}.${w.error ? ` ${w.error}, trying again in a few minutes.` : ''}` : 'Off.';
+  $('#noWeather').hidden = !w.place;
+}
+
 function drawChart() {
   const H = S.history, box = $('#chart'); box.replaceChildren(); $('#tip').textContent = '';
   if (H.length < 2) { box.append(el('p', { className: 'dim' }, 'The first readings appear in a few minutes.')); return; }
@@ -71,20 +81,33 @@ function drawChart() {
   }
   g += `<line x1="${L}" x2="${W - R}" y1="${base}" y2="${base}" stroke="#273746"/>`;
   g += `<path d="${seg(p => p.goal)}" fill="none" stroke="#9fb0bd" stroke-width="1.5" stroke-dasharray="4 4"/><path d="${seg(p => p.rh)}" fill="none" stroke="#eaf0f4" stroke-width="2" stroke-linejoin="round"/>`;
+  // Outside, each on its own scale: one line per strip, on the same time axis.
+  const O = S.weather.history.filter(p => p.ts >= t0), strips = O.length > 1 ? [['temp', 'Outside, °C'], ['moisture', 'Water in outside air, g/m³']] : [];
+  let end = base;
+  for (const [k, name] of strips) {
+    const a = end + 34, b = a + 40, v = O.map(p => p[k]), mid = (Math.min(...v) + Math.max(...v)) / 2, half = Math.max(1, (Math.max(...v) - Math.min(...v)) / 2);
+    const Y = q => b - (q - mid + half) / (2 * half) * (b - a);
+    let d = '', prev = 0;
+    for (const p of O) { d += (p.ts - prev < 7200 ? 'L' : 'M') + x(p.ts).toFixed(1) + ' ' + Y(p[k]).toFixed(1); prev = p.ts; }
+    g += `<text x="${L}" y="${a - 10}">${name}</text>` + [mid + half, mid - half].map(q => `<line x1="${L}" x2="${W - R}" y1="${Y(q)}" y2="${Y(q)}" stroke="#273746"/><text x="${L - 6}" y="${Y(q) + 4}" text-anchor="end">${q.toFixed(1).replace('-', '−')}</text>`).join('')
+      + `<path d="${d}" fill="none" stroke="#9fb0bd" stroke-width="2" stroke-linejoin="round"/>`;
+    end = b;
+  }
   const n = 4; for (let i = 0; i <= n; i++) {
     const t = t0 + (t1 - t0) * i / n;
     const lab = hours > 24 && t1 - t0 > 172800 ? new Date(t * 1000).toLocaleDateString('en-GB', { weekday: 'short', timeZone: tz }) : clock(t);
-    g += `<text x="${x(t)}" y="${base + 16}" text-anchor="${i === 0 ? 'start' : i === n ? 'end' : 'middle'}">${lab}</text>`;
+    g += `<text x="${x(t)}" y="${end + 16}" text-anchor="${i === 0 ? 'start' : i === n ? 'end' : 'middle'}">${lab}</text>`;
   }
-  g += `<line id="cx" y1="${top}" y2="${base}" stroke="#eaf0f4" stroke-opacity=".5" visibility="hidden"/>`;
-  box.innerHTML = `<svg viewBox="0 0 ${W} ${base + 20}" height="${base + 20}" role="img" aria-label="Humidity over time with mist and heating below">${g}</svg>
+  g += `<line id="cx" y1="${top}" y2="${end}" stroke="#eaf0f4" stroke-opacity=".5" visibility="hidden"/>`;
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${end + 20}" height="${end + 20}" role="img" aria-label="Humidity over time with mist and heating below${strips.length ? ', then outdoor temperature and moisture' : ''}">${g}</svg>
   <div class="key"><span><i style="background:#eaf0f4"></i>Humidity %</span><span><i style="background:#9fb0bd"></i>Goal</span><span><i style="background:#3987e5"></i>Mist</span><span><i style="background:#d95926"></i>With heating</span></div>`;
   const svg = box.firstChild, cx = svg.querySelector('#cx');
   const move = e => {
     const b = svg.getBoundingClientRect(), t = t0 + ((e.clientX - b.left) / b.width * W - L) / (W - L - R) * (t1 - t0);
     const p = H.reduce((a, c) => Math.abs(c.ts - t) < Math.abs(a.ts - t) ? c : a);
     cx.setAttribute('x1', x(p.ts)); cx.setAttribute('x2', x(p.ts)); cx.setAttribute('visibility', 'visible');
-    $('#tip').textContent = `${clock(p.ts)}: ${Math.round(p.rh)}%, ${p.mist ? 'mist ' + p.mist + (p.warm ? ' + heat ' + p.warm : '') : 'off'}${p.goal ? ', goal ' + Math.round(p.goal) + '%' : ''}`;
+    const o = O.length ? O.reduce((a, c) => Math.abs(c.ts - p.ts) < Math.abs(a.ts - p.ts) ? c : a) : null;
+    $('#tip').textContent = `${clock(p.ts)}: ${Math.round(p.rh)}%, ${p.mist ? 'mist ' + p.mist + (p.warm ? ' + heat ' + p.warm : '') : 'off'}${p.goal ? ', goal ' + Math.round(p.goal) + '%' : ''}${o && Math.abs(o.ts - p.ts) < 7200 ? '. Outside ' + wet(o) : ''}`;
   };
   svg.onpointermove = svg.onpointerdown = move;
 }
@@ -197,6 +220,9 @@ const loginForm = (id, path, done) => $(id).onsubmit = async e => {
   try { await api(path, Object.fromEntries(new FormData(f))); f.reset(); done(); await load(); }
   catch (x) { msg.textContent = x.message; } finally { b.disabled = false; b.textContent = t; }
 };
+const setPlace = (btn, body) => act(btn, () => api('weather', body));
+$('#weather').onsubmit = e => { e.preventDefault(); const f = e.target; setPlace(e.submitter, Object.fromEntries(new FormData(f))).then(() => { if ($('#toast').hidden) f.place.value = ''; }); };
+$('#noWeather').onclick = e => setPlace(e.target, { place: '' });
 loginForm('#setup', 'setup', () => {});
 loginForm('#vesync', 'vesync', () => { $('#vesyncBox').open = false; toast('VeSync login saved.'); });
 
