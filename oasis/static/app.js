@@ -32,13 +32,14 @@ async function load() {
 
 function now() {
   const s = S.status, d = s.decision || {};
-  $('#period').textContent = s.period + (S.demo ? ' (demo)' : '');
-  $('#next').textContent = `${s.next_period} from ${clock(s.next_at)}`;
+  const rest = s.controlling && s.off_until && d.phase === 'off_hours' && !s.override;
+  $('#period').textContent = (rest ? 'Off hours' : s.period) + (S.demo ? ' (demo)' : '');
+  $('#next').textContent = rest ? `On from ${clock(s.off_until)}` : `${s.next_period} from ${clock(s.next_at)}`;
   $('#rh').replaceChildren(s.humidity == null ? '–' : String(Math.round(s.humidity)), el('small', {}, '%'));
   const set = s.paused ? 'paused at its own target' : s.setting || 'waiting';
   $('#setting').textContent = set[0].toUpperCase() + set.slice(1);
   const goal = Math.round(d.goal ?? s.target);
-  $('#goal').textContent = goal === s.target ? `Target ${s.target}%` : `Aiming for ${goal}%, target ${s.target}%`;
+  $('#goal').textContent = rest ? 'Nothing runs now' : goal === s.target ? `Target ${s.target}%` : `Aiming for ${goal}%, target ${s.target}%`;
   const left = t => Math.max(1, Math.round((t - Date.now() / 1000) / 60)) + ' min left';
   $('#why').textContent = !s.controlling ? '' : s.override
     ? `${s.override.by === 'device' ? 'Changed on the device or in VeSync' : 'Set manually'}, ${left(s.override.until)}.`
@@ -49,6 +50,9 @@ function now() {
   const boosting = s.boost_until > Date.now() / 1000;
   $('#boost').textContent = boosting ? 'Stop boost' : `Boost ${S.rules.boost.minutes} min`;
   $('#boost').dataset.do = boosting ? 'stop_boost' : 'boost';
+  $('#bed').hidden = !s.bed_early;
+  $('#bed').textContent = s.bed_early === 'undo' ? 'Undo early night' : 'Going to bed early';
+  $('#bed').dataset.do = s.bed_early === 'undo' ? 'undo_early' : 'bed_early';
   $('#manualBtn').textContent = s.override ? 'Back to automatic' : 'Set manually';
 }
 
@@ -125,7 +129,7 @@ function log() {
 }
 
 // --- rules
-const NAMES = { target: 'Target', floor: 'Lowest acceptable', max_mist: 'Most mist', max_warm: 'Most heating', emergency_warm: 'Heating below lowest', heat_minutes: 'Heating budget', recover_minutes: 'Time to catch up', boost: 'Boost on sudden drops', if_unattainable: "If target can't be reached", quiet_weight: 'Quiet matters (comfort mode)', display_off: 'Display off', tank_light: 'Glow when the tank is empty', start: 'Starts' };
+const NAMES = { target: 'Target', floor: 'Lowest acceptable', max_mist: 'Most mist', max_warm: 'Most heating', emergency_warm: 'Heating below lowest', heat_minutes: 'Heating budget', recover_minutes: 'Time to catch up', boost: 'Boost on sudden drops', if_unattainable: "If target can't be reached", quiet_weight: 'Quiet matters (comfort mode)', display_off: 'Display off', tank_light: 'Glow when the tank is empty', start: 'Starts', stop: 'Stops', hours: 'Running hours', enabled: 'On' };
 const OPTS = { boost: { off: 'Never', cool: 'Without heating', full: 'With heating' }, if_unattainable: { best_effort: 'Best it can do', quiet_floor: 'Stay quiet' }, tank_light: { off: 'Never', not_dark: 'Not at night', always: 'Always' } };
 function diff(a, b, path = '') {
   const out = [];
@@ -162,6 +166,9 @@ function rulesForm(keep) {
   box.append(seg, el('p', { className: 'small dim' }, d.mode === 'comfort'
     ? 'No fixed target. It balances humidity against noise, and Claude checks in twice a day to improve the balance, if a key is set.'
     : 'Reaches and holds the target with the quietest setting that works.'));
+  const u = d.hours, time = (k, l) => el('input', { type: 'time', value: u[k], 'aria-label': l, onchange: e => { u[k] = e.target.value; dirty(); } });
+  box.append(el('h2', {}, 'Running hours'), el('div', { className: 'card' }, field('Only run at set hours', 'Switched off the rest of the day', check(u, 'enabled', 'Only run at set hours')),
+    field('On from', '', time('start', 'On from')), field('Off from', '', time('stop', 'Off from'))), el('h2', {}, 'Periods'));
   for (const p of d.periods) {
     const more = el('details', {}, el('summary', {}, 'More'),
       field('Time to catch up', 'Longer is quieter', step(p, 'recover_minutes', 15, 360, mn, 15)),

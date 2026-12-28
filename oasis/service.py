@@ -36,11 +36,17 @@ class Service:
         self.guarded = store.get("guarded")
         # What we changed on the humidifier's display and night light, so it can be put back.
         self.lit = {"dark": False, "display_off": False, "light_before": None, **store.get("lit", {})}
+        self.early: dict | None = store.get("early")  # tonight's quiet period, started by hand
         self.lit_problem: str | None = None
         self.lock = asyncio.Lock()
 
     def now(self) -> datetime:
         return datetime.now(self.tz)
+
+    def rules(self) -> Rules:
+        """The rules as they apply now, with an early night if there is one."""
+        r, e = self.store.rules(), self.early
+        return r.starting_early(e["name"], e["at"]) if e and self.now().timestamp() < e["until"] else r
 
     async def run(self):
         while True:
@@ -72,7 +78,7 @@ class Service:
     async def _lights(self):
         """Display and night light. Acts once per change, so whatever someone sets by hand in between stays.
         While only watching, all it does is undo its own changes."""
-        r, rules, was = self.reading, self.store.rules(), dict(self.lit)
+        r, rules, was = self.reading, self.rules(), dict(self.lit)
         if not r:
             return
         dark = rules.at(self.now())[0].display_off
@@ -124,9 +130,12 @@ class Service:
             self.store.event("problem", "Tank is empty" if r.tank_empty else "Tank is lifted")
         if r.rh is None or r.rh <= 0:
             return self._problem("No humidity reading")
-        rules = self.store.rules()
+        if self.early and ts >= self.early["until"]:
+            self._set_early(None)
+        rules = self.rules()
         self.store.add_sample(Sample(ts, r.rh, *r.setting, not blocked),
-                              self.decision.goal if self.decision and self.controlling else None, r.raw)
+                              self.decision.goal if self.decision and self.controlling
+                              and self.decision.phase != "off_hours" else None, r.raw)
 
         if ts - self.fitted > 1800:
             hist = self.store.samples(ts - 14 * 86400)
@@ -219,10 +228,11 @@ class Service:
     async def hand_back(self):
         """Back to the humidifier's own auto mode. This app then only watches."""
         async with self.lock:
-            await self.device.hand_back(self.store.rules().at(self.now())[0].target)
+            await self.device.hand_back(self.rules().at(self.now())[0].target)
             self.controlling = False
             self.store.put("controlling", False)
             self.set_override(None)
+            self._set_early(None)
             self.store.event("info", "Handed back to the humidifier's own auto mode")
             await self._lights()
 
@@ -245,6 +255,9 @@ class Service:
     async def boost(self, minutes: int, by: str = "you"):
         if not self.controlling:
             raise DeviceError("Take control first")
+        hours = self.store.rules().hours
+        if by != "you" and hours.off_until(self.now()):
+            raise DeviceError(f"Off hours until {hours.start}")
         self.set_override(None)
         self.mem.boost_until, self.mem.boost_manual = time.time() + minutes * 60, by == "you"
         self.store.event("info", f"Boost for {minutes} min, started by {by}")
@@ -252,6 +265,32 @@ class Service:
 
     async def stop_boost(self):
         self.mem.boost_until, self.mem.boost_ended, self.mem.boost_manual = 0, time.time(), False
+        await self.tick()
+
+    def _set_early(self, e: dict | None):
+        self.early = e
+        self.store.put("early", e)
+
+    async def bed_early(self):
+        """Start the quiet period now, for this once."""
+        if not self.controlling:
+            raise DeviceError("Take control first")
+        now, rules = self.now(), self.rules()
+        found = rules.quiet_ahead(now)
+        if not found:
+            raise DeviceError("There is no quieter period coming up")
+        p, start = found
+        self._set_early({"name": p.name, "at": now.strftime("%H:%M"), "start": start.timestamp(),
+                         "until": rules.at(start)[3].timestamp()})
+        self.set_override(None)
+        if self.mem.boost_until:
+            self.mem.boost_until, self.mem.boost_ended, self.mem.boost_manual = 0, now.timestamp(), False
+        self.store.event("info", f"{p.name} started early")
+        await self.tick()
+
+    async def undo_early(self):
+        self._set_early(None)
+        self.store.event("info", "Early night undone")
         await self.tick()
 
     async def activate(self, rules: Rules, author: str, note: str):
@@ -263,8 +302,12 @@ class Service:
     # --- views
 
     def status(self) -> dict:
-        r, d, rules = self.reading, self.decision, self.store.rules()
+        r, d, rules = self.reading, self.decision, self.rules()
         p, _, n, ns = rules.at(self.now())
+        off = rules.hours.off_until(self.now())
+        early = self.early and self.early["until"] > self.now().timestamp()
+        bed = ("undo" if self.now().timestamp() < self.early["start"] else None) if early else (
+            "offer" if self.controlling and rules.quiet_ahead(self.now()) else None)
         return {
             "controlling": self.controlling, "mode": rules.mode, "error": self.error,
             "humidity": r and r.rh, "setting": r and label(*r.setting), "mist": r and r.setting[0],
@@ -273,7 +316,8 @@ class Service:
             "night_light_on": r and r.light and r.light["on"],
             "read_at": self.read_at,
             "period": p.name, "target": p.target, "floor": p.floor, "next_period": n.name,
-            "next_at": ns.timestamp(), "override": self.override, "boost_until": self.mem.boost_until,
+            "next_at": ns.timestamp(), "off_until": off.timestamp() if off else None, "bed_early": bed,
+            "override": self.override, "boost_until": self.mem.boost_until,
             "decision": d and d.dict(), "local_time": self.now().strftime("%a %H:%M"),
             "outdoor": self.weather.now(),
         }

@@ -6,6 +6,7 @@ import json
 import time
 from dataclasses import replace
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -37,9 +38,18 @@ class Fake:
         self.calls.append(("auto", t))
 
 
+def all_day(path):
+    """A store whose rules have no off hours, so tests don't depend on the clock."""
+    s = Store(str(path))
+    r = s.rules()
+    r.hours.enabled = False
+    s.add_rules(r, "test", "", "active")
+    return s
+
+
 @pytest.fixture
 def svc(tmp_path):
-    return Service(Store(str(tmp_path / "x.db")), Fake(), "Europe/Zurich")
+    return Service(all_day(tmp_path / "x.db"), Fake(), "Europe/Zurich")
 
 
 def go(c):
@@ -314,7 +324,7 @@ class Lit(Fake):
 
 @pytest.fixture
 def lit(tmp_path):
-    s = Service(Store(str(tmp_path / "lit.db")), Lit(), "Europe/Zurich")
+    s = Service(all_day(tmp_path / "lit.db"), Lit(), "Europe/Zurich")
     s.at = lambda hour, day=1: setattr(s, "now", lambda: datetime(2027, 1, day, hour, 0, tzinfo=s.tz))
     s.at(12)
     return s
@@ -445,11 +455,12 @@ def test_handing_back_restores_both_even_if_it_fails_at_first(lit):
 
 def test_rules_from_before_get_a_dark_night():
     old = default_rules().model_dump()
-    old.pop("tank_light")
+    old.pop("tank_light"), old.pop("hours")
     for p in old["periods"]:
         p.pop("display_off")
     new = Rules.model_validate(old)
     assert {p.name: p.display_off for p in new.periods} == {"Day": False, "Evening": False, "Night": True}
+    assert (new.hours.enabled, new.hours.start, new.hours.stop) == (True, "21:30", "07:45")
     for p in new.periods:
         p.display_off = False
     assert not any(p.display_off for p in Rules.model_validate_json(new.model_dump_json()).periods)
@@ -499,3 +510,76 @@ def test_commands_of_the_real_library(monkeypatch):
     assert (alert["action"], alert["brightness"], alert["colorMode"]) == ("on", 40, "color")
     assert alert["red"] > 0 and alert["green"] == alert["blue"] == 0
     assert (back["action"], back["brightness"], back["colorMode"], back["blue"]) == ("off", 100, "gradient", 255)
+
+
+def test_off_hours_switch_it_off_and_on(tmp_path):
+    s = Service(Store(str(tmp_path / "h.db")), Lit(), "Europe/Zurich")
+    d = s.device
+
+    def at(day, hour, minute):
+        s.now = lambda: datetime(2027, 1, day, hour, minute, tzinfo=s.tz)
+
+    async def f():
+        at(1, 12, 0)
+        await s.tick()
+        assert d.calls == []  # only watching
+        await s.take_control()
+        assert not d.r.on and s.status()["off_until"]
+        with pytest.raises(DeviceError):
+            await s.boost(30, "Claude")
+        n = len(d.calls)
+        at(1, 12, 10)
+        await s.tick()
+        assert len(d.calls) == n  # said once
+        at(1, 21, 30)
+        await s.tick()
+        assert d.r.on and s.status()["off_until"] is None
+        at(2, 7, 45)
+        await s.tick()
+        assert not d.r.on
+    go(f())
+
+
+def test_going_to_bed_early(lit):
+    d = lit.device
+    state = lambda: (lit.status()["period"], lit.status()["bed_early"])  # noqa: E731
+
+    def at(day, hour, minute=0):
+        lit.now = lambda: datetime(2027, 1, day, hour, minute, tzinfo=lit.tz)
+
+    async def f():
+        at(1, 21, 0)
+        with pytest.raises(DeviceError):  # only watching
+            await lit.bed_early()
+        assert lit.status()["bed_early"] is None
+        await lit.take_control()
+        assert d.r.warm and state() == ("Evening", "offer")
+        await lit.boost(30)
+        await lit.bed_early()
+        assert not d.r.warm and d.r.mist <= 7 and d.display is False and not lit.mem.boost_until
+        assert state() == ("Night", "undo") and lit.status()["next_period"] == "Day"
+        await lit.undo_early()
+        assert state() == ("Evening", "offer") and d.display is True
+        at(1, 21, 10)
+        await lit.bed_early()
+        lit.early = lit.store.get("early")  # as after a restart
+        at(1, 23, 30)
+        await lit.tick()
+        assert state() == ("Night", None)
+        at(2, 7)
+        await lit.tick()
+        assert state() == ("Day", None) and lit.early is None and d.display is True
+        at(2, 21, 30)
+        await lit.tick()
+        assert state() == ("Evening", "offer")  # the next evening is normal again
+    go(f())
+
+
+def test_early_night_skips_what_would_start_in_between():
+    r = default_rules()
+    at = lambda h, m=0: datetime(2027, 1, 1, h, m, tzinfo=ZoneInfo("Europe/Zurich"))  # noqa: E731
+    assert r.quiet_ahead(at(18, 59)) is None and r.quiet_ahead(at(19))[0].name == "Night"
+    assert r.quiet_ahead(at(23)) is None
+    e = r.starting_early("Night", "18:30")
+    assert [p.name for p in e.periods] == ["Day", "Night"] and e.at(at(20))[0].name == "Night"
+    assert len(r.periods) == 3 and r.starting_early("Gone", "18:30") == r

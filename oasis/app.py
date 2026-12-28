@@ -78,7 +78,7 @@ async def rules() -> dict[str, Any]:
 @mcp.tool()
 async def try_rules(patch: dict[str, Any], hours: float = 24) -> dict[str, Any]:
     """Simulate a rule change without applying it. Empty patch = current rules. `patch` holds only changed fields:
-    mode, retry_minutes, boost, prep, tank_light, periods. `periods` maps a name to its changes,
+    mode, retry_minutes, boost, prep, hours, tank_light, periods. `periods` maps a name to its changes,
     e.g. {"periods": {"Night": {"max_mist": 4}}}."""
     return await claude.call(svc, "try_rules", {"patch": patch, "hours": hours})
 
@@ -282,7 +282,8 @@ async def manual(m: Manual):
 @app.post("/api/do/{what}", dependencies=Owner)
 async def do(what: str):
     acts = {"take_control": svc.take_control, "hand_back": svc.hand_back, "resume": svc.resume,
-            "stop_boost": svc.stop_boost, "boost": lambda: svc.boost(store.rules().boost.minutes)}
+            "stop_boost": svc.stop_boost, "bed_early": svc.bed_early, "undo_early": svc.undo_early,
+            "boost": lambda: svc.boost(store.rules().boost.minutes)}
     if what not in acts:
         raise HTTPException(404)
     await acts[what]()

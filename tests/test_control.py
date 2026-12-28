@@ -5,10 +5,17 @@ import pytest
 
 from oasis.control import Memory, decide, simulate
 from oasis.model import RoomModel, Sample, output
-from oasis.rules import Rules, default_rules
+from oasis.rules import Hours, Rules
+from oasis.rules import default_rules as shipped
 
 TZ = ZoneInfo("Europe/Zurich")
 DAY = datetime(2026, 12, 27, 12, 0, tzinfo=TZ)
+
+
+def default_rules():
+    r = shipped()
+    r.hours.enabled = False
+    return r
 
 
 def run(model, rh, start, hours, rules=None, world=None, mem=None):
@@ -110,3 +117,43 @@ def test_period_wraps_midnight_and_validates():
     with pytest.raises(ValueError):
         Rules.model_validate(bad)
     assert output(9, 3) == pytest.approx(550)
+
+
+def test_off_hours():
+    ds = run(RoomModel(b0=-4), 40, DAY.replace(hour=20), 13, rules=shipped())
+    for t, _, d in ds:
+        on = t.strftime("%H:%M") >= "21:30" or t.strftime("%H:%M") < "07:45"
+        assert (d.phase == "off_hours") == (not on)
+        assert on or (d.mist, d.warm) == (0, 0)
+    first = next(d for t, _, d in ds if t.strftime("%H:%M") == "21:30")
+    assert first.phase == "prep" and first.mist  # building up for the night starts right away
+    assert ds[-1][2].reason == "off hours until 21:30"
+    ds = run(RoomModel(b0=-4), 40, DAY.replace(hour=21, minute=26), .2, rules=shipped())
+    assert ds[2][2].mist and not ds[1][2].mist  # no waiting when control was taken just before
+
+
+def test_boost_by_hand_works_in_off_hours_then_off_again():
+    ts = DAY.timestamp()
+    mem = Memory(boost_until=ts + 1800, boost_manual=True)
+    ds = run(RoomModel(b0=-4), 40, DAY, 1, rules=shipped(), mem=mem)
+    assert ds[0][2].phase == "boost"
+    assert all(d.phase in ("boost", "off_hours") for _, _, d in ds) and ds[-1][2].phase == "off_hours"
+
+
+def test_running_hours():
+    h = Hours()
+    at = lambda s: h.off_until(DAY.replace(hour=int(s[:2]), minute=int(s[3:])))  # noqa: E731
+    assert at("21:30") is None and at("03:00") is None and at("07:44") is None
+    assert at("07:45") == at("21:29") == DAY.replace(hour=21, minute=30)
+    h = Hours(start="06:00", stop="09:00")
+    assert at("08:59") is None and at("05:00").day == DAY.day and at("09:00").day == DAY.day + 1
+    with pytest.raises(ValueError):
+        Hours(start="08:00", stop="08:00")
+    assert Hours(enabled=False).off_until(DAY) is None
+
+
+def test_simulation_leaves_off_hours_out():
+    s = simulate(shipped(), RoomModel(b0=-4), 40, DAY)
+    assert "Day" in s["by_period"] and any(t["phase"] == "off_hours" for t in s["trace"])
+    assert s["average_noise_score"] > simulate(default_rules(), RoomModel(b0=-4), 40, DAY)["average_noise_score"] * .5
+    assert "note" in simulate(shipped(), RoomModel(), 40, DAY, 2)

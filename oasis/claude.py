@@ -23,7 +23,9 @@ Change one or two things at a time. Low model confidence means the simulation is
 Noise scores are relative, not decibels. The sensor sits in the humidifier and reports whole percents, so
 don't read meaning into 1%. Outdoor values, if there are any, are modelled for the area. Outdoor moisture (g/m³)
 matters more than temperature: dry outside air dries the room. `at_21` is that air's relative humidity once
-warmed to 21 °C. The room model doesn't use the weather, so call a link to it a guess unless many days show it. The `limits` block belongs to the owner and can't be changed by you.
+warmed to 21 °C. The room model doesn't use the weather, so call a link to it a guess unless many days show it.
+Outside the running `hours` it is off on purpose: nobody is in the room, so low humidity then is fine, and
+simulations leave that time out. The `limits` block belongs to the owner and can't be changed by you.
 Be brief and plain. Ask when something depends on the owner's comfort, such as how a night actually felt."""
 
 RULES_SCHEMA = Rules.model_json_schema()
@@ -34,9 +36,9 @@ def _obj(props: dict | None = None, req: list[str] | None = None) -> dict:
 
 
 PATCH = {"type": "object", "description":
-         "Only the fields to change. Top level: mode, retry_minutes, boost, prep, tank_light, periods. `periods` maps a "
-         "period name to its changed fields, e.g. {\"periods\": {\"Night\": {\"max_mist\": 4}}}. Setting a new name with "
-         "all fields adds a period; null removes one."}
+         "Only the fields to change. Top level: mode, retry_minutes, boost, prep, hours, tank_light, periods. "
+         "`periods` maps a period name to its changed fields, e.g. {\"periods\": {\"Night\": {\"max_mist\": 4}}}. "
+         "Setting a new name with all fields adds a period; null removes one."}
 
 TOOLS = [
     ("status", "Current humidity, setting, phase, reason, period and any problem.", _obj()),
