@@ -16,6 +16,7 @@ behaves, plans ahead, and picks the quietest setting that does the job.
 - **Empty-tank light.** The night light glows red when the tank is empty, by default not at night. Afterwards it goes back to how you had it.
 - **Comfort mode.** No fixed target, just the best balance of humidity and noise for the hour.
 - **Claude can help.** It can read the history, test rule changes in a simulation and suggest them. You approve, unless you allow direct changes. Your hard limits stay yours.
+- **Weather alongside.** Optional: enter your town or district under Rules, and outdoor temperature and moisture appear next to the humidity, past hours included. It is only shown, it doesn't steer anything.
 
 It starts by only watching. Nothing is sent to the humidifier until you tap **Take control**.
 
@@ -26,6 +27,7 @@ It starts by only watching. Nothing is sent to the humidifier until you tap **Ta
 - If this service stops, the humidifier stays on its last setting. As a safety net the app asks the device to stop itself at your ceiling. The manual describes that stop for auto mode only, so whether it also works while this app is in control is still to be tested.
 - The display and night light commands come from pyvesync and are still to be tested on the real humidifier. The library sends at least 40% brightness for the light, so it may be bright in a dark room.
 - Noise scores are relative, not decibels.
+- Weather comes from [Open-Meteo](https://open-meteo.com/) (CC BY 4.0, free for non-commercial use). It is modelled for the area, not measured at your window. Only the place you enter and its coordinates, rounded to about 1 km, are sent there. The place is kept in the app's database, not in the code.
 
 ## Run it
 

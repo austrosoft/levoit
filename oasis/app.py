@@ -21,6 +21,7 @@ from .device import DemoHumidifier, DeviceError, VeSyncHumidifier
 from .rules import Rules
 from .service import Service
 from .store import Store
+from .weather import WeatherError
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -58,7 +59,7 @@ async def status() -> dict[str, Any]:
 
 @mcp.tool()
 async def history(hours: float = 24) -> dict[str, Any]:
-    """Humidity and settings over time (up to 336 hours), oldest first, plus recent events."""
+    """Humidity, settings and outdoor weather over time (up to 336 hours), oldest first, plus recent events."""
     return await claude.call(svc, "history", {"hours": hours})
 
 
@@ -115,7 +116,7 @@ async def check_ins():
 async def lifespan(_):
     if account.code and not DEMO:
         log.warning("Not set up yet. Open the app and enter this setup code: %s", account.code)
-    tasks = [asyncio.create_task(svc.run())]
+    tasks = [asyncio.create_task(svc.run()), asyncio.create_task(svc.weather.run())]
     if API_KEY:
         tasks.append(asyncio.create_task(check_ins()))
     try:
@@ -230,6 +231,20 @@ async def change_vesync(v: VeSyncLogin):
     return {"ok": True}
 
 
+class Place(BaseModel):
+    place: str = Field(max_length=100)
+    country: str = Field(default="CH", pattern="^[A-Za-z]{2}$")
+
+
+@app.post("/api/weather", dependencies=[Depends(owner)])
+async def set_weather(p: Place):
+    try:
+        await svc.weather.set_place(p.place, p.country.upper())
+    except WeatherError as e:
+        raise HTTPException(503, str(e)) from None
+    return svc.weather.view(time.time())
+
+
 @app.exception_handler(DeviceError)
 async def device_error(_, e):
     return JSONResponse({"detail": str(e)}, 503)
@@ -245,7 +260,8 @@ Owner = [Depends(owner)]
 
 @app.get("/api/state", dependencies=Owner)
 async def state(hours: int = 24):
-    return {"status": svc.status(), "history": store.history(time.time() - min(max(hours, 1), 168) * 3600),
+    since = time.time() - min(max(hours, 1), 168) * 3600
+    return {"status": svc.status(), "history": store.history(since), "weather": svc.weather.view(since),
             "events": store.events(30), "rules": store.rules().model_dump(), "reach": svc.reach(),
             "proposal": next((v for v in store.versions() if v["status"] == "proposed"), None),
             "chat": bool(API_KEY), "demo": DEMO, "tz": str(svc.tz)}

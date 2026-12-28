@@ -14,6 +14,7 @@ from .device import ALERT, DeviceError, Reading
 from .model import SETTINGS, RoomModel, Sample, noise
 from .rules import Rules
 from .store import Store
+from .weather import Weather
 
 log = logging.getLogger("oasis")
 OVERRIDE_MINUTES = 60
@@ -22,6 +23,7 @@ OVERRIDE_MINUTES = 60
 class Service:
     def __init__(self, store: Store, device, tz: str, poll: int = 120):
         self.store, self.device, self.tz, self.poll = store, device, ZoneInfo(tz), poll
+        self.weather = Weather(store)
         self.mem = Memory(**store.get("memory", {}))
         self.controlling: bool = store.get("controlling", False)  # starts by only watching
         self.override: dict | None = store.get("override")
@@ -270,6 +272,7 @@ class Service:
             "period": p.name, "target": p.target, "floor": p.floor, "next_period": n.name,
             "next_at": ns.timestamp(), "override": self.override, "boost_until": self.mem.boost_until,
             "decision": d and d.dict(), "local_time": self.now().strftime("%a %H:%M"),
+            "outdoor": self.weather.now(),
         }
 
     def reach(self) -> dict:
