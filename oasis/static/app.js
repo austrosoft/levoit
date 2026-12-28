@@ -125,8 +125,8 @@ function log() {
 }
 
 // --- rules
-const NAMES = { target: 'Target', floor: 'Lowest acceptable', max_mist: 'Most mist', max_warm: 'Most heating', emergency_warm: 'Heating below lowest', heat_minutes: 'Heating budget', recover_minutes: 'Time to catch up', boost: 'Boost on sudden drops', if_unattainable: "If target can't be reached", quiet_weight: 'Quiet matters (comfort mode)', start: 'Starts' };
-const OPTS = { boost: { off: 'Never', cool: 'Without heating', full: 'With heating' }, if_unattainable: { best_effort: 'Best it can do', quiet_floor: 'Stay quiet' } };
+const NAMES = { target: 'Target', floor: 'Lowest acceptable', max_mist: 'Most mist', max_warm: 'Most heating', emergency_warm: 'Heating below lowest', heat_minutes: 'Heating budget', recover_minutes: 'Time to catch up', boost: 'Boost on sudden drops', if_unattainable: "If target can't be reached", quiet_weight: 'Quiet matters (comfort mode)', display_off: 'Display off', tank_light: 'Glow when the tank is empty', start: 'Starts' };
+const OPTS = { boost: { off: 'Never', cool: 'Without heating', full: 'With heating' }, if_unattainable: { best_effort: 'Best it can do', quiet_floor: 'Stay quiet' }, tank_light: { off: 'Never', not_dark: 'Not at night', always: 'Always' } };
 function diff(a, b, path = '') {
   const out = [];
   for (const k of new Set([...Object.keys(a || {}), ...Object.keys(b || {})])) {
@@ -134,7 +134,7 @@ function diff(a, b, path = '') {
     if (JSON.stringify(x) === JSON.stringify(y)) continue;
     if (k === 'periods') { const m = l => Object.fromEntries(l.map(p => [p.name, p])); const X = m(x), Y = m(y); for (const q of new Set([...Object.keys(X), ...Object.keys(Y)])) !Y[q] ? out.push(`${q}: removed`) : !X[q] ? out.push(`${q}: new period`) : out.push(...diff(X[q], Y[q], q + ': ')); }
     else if (x && y && typeof y === 'object') out.push(...diff(x, y, n + ': '));
-    else { const f = v => v == null ? 'none' : OPTS[k]?.[v] || v; out.push(`${n}: ${f(x)} → ${f(y)}`); }
+    else { const f = v => v == null ? 'none' : v === true ? 'yes' : v === false ? 'no' : OPTS[k]?.[v] || v; out.push(`${n}: ${f(x)} → ${f(y)}`); }
   }
   return out;
 }
@@ -174,13 +174,14 @@ function rulesForm(keep) {
     box.append(el('div', { className: 'card' },
       el('div', { className: 'f' }, el('input', { type: 'text', value: p.name, maxLength: 30, 'aria-label': 'Period name', oninput: e => { p.name = e.target.value; dirty(); } }), el('input', { type: 'time', value: p.start, 'aria-label': 'Starts at', onchange: e => { p.start = e.target.value; dirty(); } })),
       field('Target', '', step(p, 'target', 35, 60, pc)), field('Lowest acceptable', '', step(p, 'floor', 30, 60, pc)),
-      field('Most mist', '', step(p, 'max_mist', 1, 9)), field('Most heating', 'The noisy part', step(p, 'max_warm', 0, 3, off)), more));
+      field('Most mist', '', step(p, 'max_mist', 1, 9)), field('Most heating', 'The noisy part', step(p, 'max_warm', 0, 3, off)), field('Display off', "The humidifier's own display", check(p, 'display_off', 'Display off')), more));
   }
   if (d.periods.length < 8) box.append(el('button', { type: 'button', style: 'margin-top:12px', onclick: () => { d.periods.push({ ...clone(d.periods.at(-1)), name: 'New', start: '15:00' }); rulesForm(1); dirty(); } }, 'Add a period'));
   const b = d.boost, r = d.prep, l = d.limits;
   box.append(el('h2', {}, 'Sudden drops'), el('div', { className: 'card' }, field('Boost automatically', '', check(b, 'enabled', 'Boost automatically')),
     field('When it falls by', '', step(b, 'drop_per_hour', 1, 15, v => v + '%/h')), field('Boost for', '', step(b, 'minutes', 5, 120, mn, 5)), field('Most heating', '', step(b, 'max_warm', 0, 3, off)), field('Pause between boosts', '', step(b, 'cooldown_minutes', 0, 360, mn, 15))),
     el('h2', {}, 'Before a quieter period'), el('div', { className: 'card' }, field('Fill up first', '', check(r, 'enabled', 'Fill up first')), field('Start', '', step(r, 'minutes', 15, 240, v => v + ' min before', 15)), field('Go above its target by', '', step(r, 'extra', 0, 8, pc))),
+    el('h2', {}, 'Night light'), el('div', { className: 'card' }, field('Glow when the tank is empty', 'Red. "Not at night" means not while the display is off', choose(d, 'tank_light', OPTS.tank_light))),
     el('h2', {}, 'Your limits'), el('p', { className: 'small dim' }, 'Claude can never change these.'), el('div', { className: 'card' }, field('Never above', 'Switches off', step(l, 'max_humidity', 40, 65, pc)), field('Heating, at most', 'Always', step(l, 'max_warm', 0, 3, off)), field('Claude may change rules', 'Without asking you', check(l, 'claude_can_apply', 'Claude may change rules'))),
     el('div', { className: 'row' }, el('button', { type: 'button', hidden: !S.status.controlling, onclick: e => act(e.target, () => api('do/hand_back', {})) }, 'Hand back to the built-in auto')));
 }

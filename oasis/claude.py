@@ -34,9 +34,9 @@ def _obj(props: dict | None = None, req: list[str] | None = None) -> dict:
 
 
 PATCH = {"type": "object", "description":
-         "Only the fields to change. Top level: mode, retry_minutes, boost, prep, periods. `periods` maps a period "
-         "name to its changed fields, e.g. {\"periods\": {\"Night\": {\"max_mist\": 4}}}. Setting a new name with all "
-         "fields adds a period; null removes one."}
+         "Only the fields to change. Top level: mode, retry_minutes, boost, prep, tank_light, periods. `periods` maps a "
+         "period name to its changed fields, e.g. {\"periods\": {\"Night\": {\"max_mist\": 4}}}. Setting a new name with "
+         "all fields adds a period; null removes one."}
 
 TOOLS = [
     ("status", "Current humidity, setting, phase, reason, period and any problem.", _obj()),

@@ -12,6 +12,9 @@ from .model import RoomModel
 log = logging.getLogger("oasis")
 
 
+ALERT = {"on": True, "brightness": 40, "rgb": [255, 0, 0], "color_mode": "color"}  # 40 is as dim as it goes
+
+
 class DeviceError(Exception):
     pass
 
@@ -26,6 +29,8 @@ class Reading:
     tank_empty: bool
     tank_lifted: bool
     paused: bool = False  # on, but its own auto mode has stopped the mist
+    display: bool | None = None  # None: not reported
+    light: dict | None = None  # the night light, in the form set_light takes
     raw: dict | None = None  # what the device reported, kept so old readings can be reinterpreted
 
     @property
@@ -112,10 +117,19 @@ class VeSyncHumidifier:
             raw = {"on": on, "mode": mode, "mist_virtual_level": s.mist_virtual_level, "mist_level": s.mist_level,
                    "warm_enabled": s.warm_mist_enabled, "warm_level": s.warm_mist_level,
                    "auto_stop": s.automatic_stop_config, "target_reached": s.auto_stop_target_reached,
-                   "auto_target": s.auto_target_humidity}
+                   "auto_target": s.auto_target_humidity,
+                   "display": str(s.display_status), "display_setting": str(s.display_set_status)}
+            known = {"on", "off"} & {raw["display"], raw["display_setting"]}
+            display = "on" in known if known else None
+            light = None
+            if getattr(d, "supports_rgb_nightlight", False) and s.rgb_nightlight_status is not None:
+                light = {"on": s.rgb_nightlight_status == "on", "brightness": s.rgb_nightlight_brightness,
+                         "rgb": [s.rgb_nightlight_red, s.rgb_nightlight_green, s.rgb_nightlight_blue],
+                         "color_mode": s.rgb_nightlight_color_mode}
+            raw["light"] = light
             return Reading(s.humidity, on, s.mist_virtual_level or 0,
                            (s.warm_mist_level or 0) if s.warm_mist_enabled else 0, mode,
-                           bool(s.water_lacks), bool(s.water_tank_lifted), paused, raw)
+                           bool(s.water_lacks), bool(s.water_tank_lifted), paused, display, light, raw)
         return await self._call(go)
 
     async def apply(self, mist: int, warm: int) -> None:
@@ -130,6 +144,23 @@ class VeSyncHumidifier:
                 ok = await d.set_warm_level(warm) and ok
             if not ok:
                 raise DeviceError("The humidifier refused the setting")
+        await self._call(go)
+
+    async def set_display(self, on: bool) -> None:
+        async def go(d):
+            if not await d.toggle_display(on):
+                raise DeviceError("The humidifier refused the display setting")
+        await self._call(go)
+
+    async def set_light(self, light: dict) -> None:
+        async def go(d):
+            # The library sends the mode it last saw, so put the wanted one there first. When switching off,
+            # color and brightness still go along: they are what the light comes back with next time.
+            before, d.state.rgb_nightlight_color_mode = d.state.rgb_nightlight_color_mode, light["color_mode"]
+            r, g, b = light["rgb"]
+            if not await d.set_rgb_nightlight(light["on"], light["brightness"], r, g, b):
+                d.state.rgb_nightlight_color_mode = before
+                raise DeviceError("The humidifier refused the light setting")
         await self._call(go)
 
     async def guard(self, ceiling: int) -> None:
@@ -163,6 +194,7 @@ class DemoHumidifier:
     def __init__(self):
         self.room, self.rh, self.t = RoomModel(b0=-6.2, g=2.1, k=0.42), 41.0, time.time()
         self.s, self.mode = (3, 0), "manual"
+        self.display, self.light = True, {**ALERT, "on": False}
 
     def step(self, now: float):
         self.rh = self.room.predict(self.rh, *self.s, (now - self.t) / 3600) + random.gauss(0, 0.05)
@@ -170,11 +202,18 @@ class DemoHumidifier:
 
     async def read(self) -> Reading:
         self.step(time.time())
-        return Reading(round(self.rh), self.s[0] > 0, *self.s, self.mode, False, False)
+        return Reading(round(self.rh), self.s[0] > 0, *self.s, self.mode, False, False,
+                       display=self.display, light=self.light)
 
     async def apply(self, mist, warm):
         self.step(time.time())
         self.s, self.mode = (mist, warm if mist else 0), "manual"
+
+    async def set_display(self, on):
+        self.display = on
+
+    async def set_light(self, light):
+        self.light = light
 
     async def guard(self, ceiling):
         pass

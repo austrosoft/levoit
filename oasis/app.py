@@ -78,7 +78,7 @@ async def rules() -> dict[str, Any]:
 @mcp.tool()
 async def try_rules(patch: dict[str, Any], hours: float = 24) -> dict[str, Any]:
     """Simulate a rule change without applying it. Empty patch = current rules. `patch` holds only changed fields:
-    mode, retry_minutes, boost, prep, periods. `periods` maps a name to its changes,
+    mode, retry_minutes, boost, prep, tank_light, periods. `periods` maps a name to its changes,
     e.g. {"periods": {"Night": {"max_mist": 4}}}."""
     return await claude.call(svc, "try_rules", {"patch": patch, "hours": hours})
 

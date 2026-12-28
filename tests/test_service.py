@@ -4,12 +4,15 @@ import asyncio
 import importlib
 import json
 import time
+from dataclasses import replace
+from datetime import datetime
 
 import pytest
 
 from oasis import claude
-from oasis.device import DeviceError, Reading
+from oasis.device import ALERT, DeviceError, Reading
 from oasis.model import Sample
+from oasis.rules import Rules, default_rules
 from oasis.service import Service
 from oasis.store import Store
 
@@ -237,7 +240,8 @@ def vesync(**state):
 
     base = dict(humidity=46, device_status="on", mode="auto", mist_virtual_level=1, mist_level=1, warm_mist_enabled=True,
                 warm_mist_level=1, water_lacks=False, water_tank_lifted=False, automatic_stop_config=True,
-                auto_stop_target_reached=True, auto_target_humidity=48, connection_status="online")
+                auto_stop_target_reached=True, auto_target_humidity=48, connection_status="online",
+                display_status="on", display_set_status="on")
     s = SimpleNamespace(**{**base, **state})
 
     async def get_details():
@@ -279,3 +283,200 @@ def test_old_readings_survive_the_upgrade_but_are_not_learned_from(tmp_path):
     st = Store(path)
     st.add_sample(Sample(2, 46, 0, 0), None, {"on": True})
     assert [s.ok for s in Store(path).samples(0)] == [False, True]  # only once, and readings survive a restart
+
+
+# --- display and night light
+
+BLUE = {"on": True, "brightness": 80, "rgb": [0, 0, 255], "color_mode": "color"}
+
+
+class Lit(Fake):
+    """Remembers its display and night light, like the real one."""
+    def __init__(self, display=True, light=BLUE):
+        super().__init__()
+        self.display, self.light, self.empty, self.sent = display, light, False, []
+
+    async def read(self):
+        return replace(self.r, display=self.display, light=self.light, tank_empty=self.empty)
+
+    async def set_display(self, on):
+        if self.fail:
+            raise DeviceError("no")
+        self.display = on
+        self.sent.append(on)
+
+    async def set_light(self, light):
+        if self.fail:
+            raise DeviceError("no")
+        self.light = light
+        self.sent.append(light)
+
+
+@pytest.fixture
+def lit(tmp_path):
+    s = Service(Store(str(tmp_path / "lit.db")), Lit(), "Europe/Zurich")
+    s.at = lambda hour, day=1: setattr(s, "now", lambda: datetime(2027, 1, day, hour, 0, tzinfo=s.tz))
+    s.at(12)
+    return s
+
+
+def test_lights_untouched_while_watching(lit):
+    async def f():
+        for hour in (12, 23):
+            for lit.device.empty in (False, True):
+                lit.at(hour)
+                await lit.tick()
+    go(f())
+    assert lit.device.sent == [] and lit.lit["light_before"] is None
+
+
+def test_display_goes_off_at_night_and_back_on(lit):
+    d = lit.device
+
+    async def f():
+        await lit.take_control()
+        assert d.sent == []
+        lit.at(23)
+        await lit.tick()
+        assert d.sent == [False]
+        d.display = True  # switched on by hand during the night: stays
+        lit.at(2, 2)
+        await lit.tick()
+        assert d.sent == [False]
+        again = Service(lit.store, d, "Europe/Zurich")  # a restart in between
+        again.now = lambda: datetime(2027, 1, 2, 8, 0, tzinfo=lit.tz)
+        await again.tick()
+        assert d.sent == [False, True]
+    go(f())
+
+
+def test_display_that_was_off_stays_off(lit):
+    lit.device.display = False
+
+    async def f():
+        await lit.take_control()
+        for hour, day in ((23, 1), (8, 2)):
+            lit.at(hour, day)
+            await lit.tick()
+    go(f())
+    assert lit.device.sent == []
+
+
+@pytest.mark.parametrize("before", [BLUE, {**BLUE, "on": False}])
+def test_empty_tank_glows_and_the_old_light_comes_back(lit, before):
+    d = lit.device
+    d.light = before
+
+    async def f():
+        await lit.take_control()
+        d.empty = True
+        await lit.tick()
+        await lit.tick()
+        assert d.sent == [ALERT]
+        d.empty = False
+        await lit.tick()
+        assert d.sent == [ALERT, before]
+    go(f())
+
+
+def test_tank_light_at_night(lit):
+    d = lit.device
+
+    async def f():
+        await lit.take_control()
+        d.empty = True
+        await lit.tick()
+        lit.at(23)
+        await lit.tick()
+        assert d.light == BLUE and d.display is False
+        r = lit.store.rules()
+        r.tank_light = "always"
+        await lit.activate(r, "you", "")
+        assert d.light == ALERT
+        r.tank_light = "off"
+        await lit.activate(r, "you", "")
+        assert d.light == BLUE
+    go(f())
+
+
+def test_handing_back_restores_both_even_if_it_fails_at_first(lit):
+    d = lit.device
+
+    async def f():
+        r = lit.store.rules()
+        r.tank_light = "always"
+        await lit.activate(r, "you", "")
+        lit.at(23)
+        d.empty = True
+        await lit.take_control()
+        assert d.display is False and d.light == ALERT
+        d.fail = True
+        await lit.hand_back()
+        await lit.tick()
+        assert d.display is False
+        d.fail = False
+        await lit.tick()
+        assert d.display is True and d.light == BLUE
+        n = len(d.sent)
+        await lit.tick()
+        assert len(d.sent) == n
+    go(f())
+    assert sum("Display could not" in e["text"] for e in lit.store.events()) == 1
+
+
+def test_rules_from_before_get_a_dark_night():
+    old = default_rules().model_dump()
+    old.pop("tank_light")
+    for p in old["periods"]:
+        p.pop("display_off")
+    new = Rules.model_validate(old)
+    assert {p.name: p.display_off for p in new.periods} == {"Day": False, "Evening": False, "Night": True}
+    for p in new.periods:
+        p.display_off = False
+    assert not any(p.display_off for p in Rules.model_validate_json(new.model_dump_json()).periods)
+
+
+def test_commands_of_the_real_library(monkeypatch):
+    """The library's own class for this model, with only the network replaced."""
+    from types import SimpleNamespace
+
+    from pyvesync.device_map import get_humidifier
+    from pyvesync.devices.vesynchumidifier import VeSyncHumid200300S
+    from pyvesync.models.vesync_models import ResponseDeviceDetailsModel
+
+    from oasis.device import VeSyncHumidifier
+
+    model = "LUH-O451S-WEU"
+    details = ResponseDeviceDetailsModel(deviceRegion="EU", isOwner=True, deviceName="x", cid="x", deviceType=model,
+                                         connectionType="wifi", type="wifi-air", configModule="x")
+    dev = VeSyncHumid200300S(details, SimpleNamespace(), get_humidifier(model))
+    sent = []
+    state = {"enabled": True, "mist_virtual_level": 3, "mist_level": 3, "mode": "manual", "display": True,
+             "water_lacks": True, "humidity": 44, "warm_enabled": False, "warm_level": 0,
+             "configuration": {"auto_target_humidity": 48, "display": True, "automatic_stop": True},
+             "rgbNightLight": {"action": "off", "colorMode": "gradient", "brightness": 100, "red": 0, "green": 0,
+                               "blue": 255}}
+
+    async def call(self, method, data=None, *a, **k):
+        if method != "getHumidifierStatus":
+            sent.append((method, data))
+        return {"code": 0, "msg": "", "traceId": "1", "result": {"code": 0, "traceId": "1", "result": state}}
+    monkeypatch.setattr(VeSyncHumid200300S, "call_bypassv2_api", call)
+    h = VeSyncHumidifier(("a@example.com", "x", "CH"))
+    h._dev = dev
+
+    async def f():
+        r = await h.read()
+        assert r.tank_empty and r.display is True
+        assert r.light == {"on": False, "brightness": 100, "rgb": [0, 0, 255], "color_mode": "gradient"}
+        await h.set_display(False)
+        await h.set_light(ALERT)
+        await h.set_light(r.light)
+        state["display"] = state["configuration"]["display"] = False
+        assert (await h.read()).display is False
+    go(f())
+    assert sent[0] == ("setDisplay", {"state": False})
+    alert, back = sent[1][1], sent[2][1]
+    assert (alert["action"], alert["brightness"], alert["colorMode"]) == ("on", 40, "color")
+    assert alert["red"] > 0 and alert["green"] == alert["blue"] == 0
+    assert (back["action"], back["brightness"], back["colorMode"], back["blue"]) == ("off", 100, "gradient", 255)

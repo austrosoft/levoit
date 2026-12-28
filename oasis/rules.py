@@ -24,6 +24,15 @@ class Period(Strict):
     boost: Literal["off", "cool", "full"] = "full"
     if_unattainable: Literal["best_effort", "quiet_floor"] = "best_effort"
     quiet_weight: float = Field(default=1.0, ge=0.1, le=10)  # comfort mode: how much noise matters
+    display_off: bool = False  # the humidifier's own display goes dark for this period
+
+    @model_validator(mode="before")
+    @classmethod
+    def _dark_night(cls, d):
+        """Rules saved before this setting existed: the night goes dark, the rest stays as it was."""
+        if isinstance(d, dict) and "display_off" not in d and str(d.get("name", "")).strip().lower() == "night":
+            return {**d, "display_off": True}
+        return d
 
     @model_validator(mode="after")
     def _order(self):
@@ -60,6 +69,8 @@ class Rules(Strict):
     boost: Boost = Boost()
     prep: Prep = Prep()
     limits: Limits = Limits()
+    # The night light glows red while the tank is empty. "not_dark": but not in periods with display_off.
+    tank_light: Literal["off", "not_dark", "always"] = "not_dark"
     retry_minutes: int = Field(default=180, ge=30, le=720)  # after giving up on a target, when to try again
 
     @model_validator(mode="after")
