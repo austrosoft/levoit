@@ -63,11 +63,35 @@ class Limits(Strict):
     claude_can_apply: bool = False
 
 
+class Hours(Strict):
+    """When the humidifier may run at all. Outside these hours it is switched off."""
+    enabled: bool = True
+    start: str = Field(default="21:30", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    stop: str = Field(default="07:45", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+
+    @model_validator(mode="after")
+    def _differ(self):
+        if self.enabled and self.start == self.stop:
+            raise ValueError("running hours: on and off must be different times")
+        return self
+
+    def off_until(self, now: datetime) -> datetime | None:
+        """When it may run again, or None if it may run now."""
+        t = now.strftime("%H:%M")
+        runs = self.start <= t < self.stop if self.start < self.stop else t >= self.start or t < self.stop
+        if not self.enabled or runs:
+            return None
+        h, m = map(int, self.start.split(":"))
+        day = (now + timedelta(days=t >= self.start)).date()
+        return datetime(day.year, day.month, day.day, h, m, tzinfo=now.tzinfo)
+
+
 class Rules(Strict):
     mode: Literal["target", "comfort"] = "target"
     periods: list[Period] = Field(min_length=1, max_length=8)
     boost: Boost = Boost()
     prep: Prep = Prep()
+    hours: Hours = Hours()
     limits: Limits = Limits()
     # The night light glows red while the tank is empty. "not_dark": but not in periods with display_off.
     tank_light: Literal["off", "not_dark", "always"] = "not_dark"
@@ -95,6 +119,30 @@ class Rules(Strict):
         starts.sort(key=lambda x: x[0])
         i = max(i for i, (t, _) in enumerate(starts) if t <= now)
         return starts[i][1], starts[i][0], starts[i + 1][1], starts[i + 1][0]
+
+    def quiet_ahead(self, now: datetime) -> tuple[Period, datetime] | None:
+        """The quietest period and its next start, if it is quieter than now and at most four hours away."""
+        loud = lambda p: (p.max_warm, p.max_mist)  # noqa: E731
+        q = min(self.periods, key=loud)
+        if loud(q) >= loud(self.at(now)[0]):
+            return None
+        h, m = map(int, q.start.split(":"))
+        for d in (0, 1):
+            day = (now + timedelta(days=d)).date()
+            start = datetime(day.year, day.month, day.day, h, m, tzinfo=now.tzinfo)
+            if start > now:
+                return (q, start) if start - now <= timedelta(hours=4) else None
+
+    def starting_early(self, name: str, at: str) -> Rules:
+        """The same rules with this period starting at `at`. Whatever would have started in between is skipped."""
+        r = self.model_copy(deep=True)
+        q = next((p for p in r.periods if p.name == name), None)
+        if q:
+            wait = lambda t: (int(t[:2]) * 60 + int(t[3:]) - int(at[:2]) * 60 - int(at[3:])) % 1440  # noqa: E731
+            r.periods = [p for p in r.periods if p is q or wait(p.start) >= wait(q.start)]
+            q.start = at
+            r.periods.sort(key=lambda p: p.start)
+        return r
 
 
 def default_rules() -> Rules:

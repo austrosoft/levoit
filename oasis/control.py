@@ -29,7 +29,7 @@ class Memory:
 class Decision:
     mist: int
     warm: int
-    phase: str  # hold | recover | prep | boost | best_effort | quiet_floor | comfort | ceiling
+    phase: str  # hold | recover | prep | boost | best_effort | quiet_floor | comfort | ceiling | off_hours
     goal: float
     reason: str
     period: str
@@ -72,6 +72,18 @@ def decide(now: datetime, samples: list[Sample], rules: Rules, model: RoomModel,
         mem.period_start = p_start.timestamp()
         mem.gave_up_at = 0
     new_period = ts - p_start.timestamp() < 300
+
+    # --- off hours: nothing runs, except a boost the owner asked for
+    resume = rules.hours.off_until(now)
+
+    def off() -> Decision:
+        mem.mist, mem.warm, mem.changed_at = 0, 0, 0  # 0: free to start the moment the hours begin
+        mem.boost_until, mem.boost_manual, mem.gave_up_at, mem.top_since = 0, False, 0, 0
+        return Decision(0, 0, "off_hours", float(p.target), f"off hours until {rules.hours.start}", p.name,
+                        round(rh, 1), trend, accel, events=events)
+
+    if resume and not (mem.boost_manual and mem.boost_until > ts):
+        return off()
 
     # --- limits for this moment
     max_mist, max_warm = p.max_mist, min(p.max_warm, rules.limits.max_warm)
@@ -125,6 +137,8 @@ def decide(now: datetime, samples: list[Sample], rules: Rules, model: RoomModel,
     if mem.boost_until and (ts >= mem.boost_until or rh >= goal + (1 if mem.boost_manual else 0.5)):
         mem.boost_until, mem.boost_ended, mem.boost_manual = 0, ts, False
         events.append("Boost finished")
+        if resume:
+            return off()
     half = [s for s in hour if s.ts > ts - 1800]
     expected = sum(model.rate(s.rh, output(s.mist, s.warm)) - model.bias for s in half) / max(len(half), 1)
     surprise = trend is not None and trend - expected <= -b.drop_per_hour / 2
@@ -215,6 +229,11 @@ def simulate(rules: Rules, model: RoomModel, start_rh: float, start: datetime, h
         samples.append(Sample(now.timestamp(), rh, d.mist, d.warm))
         if len(samples) > 200:
             samples = samples[-200:]
+        if i % max(1, 1800 // step) == 0:
+            trace.append({"time": now.strftime("%H:%M"), "rh": round(rh, 1), "setting": label(d.mist, d.warm),
+                          "phase": d.phase})
+        if d.phase == "off_hours":  # nobody is there: only the running hours count
+            continue
         n = noise(d.mist, d.warm)
         floor = rules.at(now)[0].floor
         below += rh < floor - 0.5
@@ -224,10 +243,9 @@ def simulate(rules: Rules, model: RoomModel, start_rh: float, start: datetime, h
         q = per.setdefault(d.period, {"rh": [], "noise": [], "heat": 0})
         q["rh"].append(rh), q["noise"].append(n)
         q["heat"] += d.warm > 0
-        if i % max(1, 1800 // step) == 0:
-            trace.append({"time": now.strftime("%H:%M"), "rh": round(rh, 1), "setting": label(d.mist, d.warm),
-                          "phase": d.phase})
     m = step / 60
+    if not rhs:
+        return {"note": "Off hours for all of this time", "model_confidence": model.confidence, "trace": trace}
     return {
         "average_humidity": round(sum(rhs) / len(rhs), 1), "lowest_humidity": round(min(rhs), 1),
         "highest_humidity": round(max(rhs), 1), "minutes_below_floor": round(below * m),

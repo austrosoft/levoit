@@ -8,6 +8,8 @@ behaves, plans ahead, and picks the quietest setting that does the job.
 ## What it does
 
 - **Rules by time of day.** Each period has a target, a lowest acceptable level, and limits on mist and heating.
+- **Off hours.** Outside the hours you set, 21:30 to 07:45 to begin with, the humidifier is switched off. A boost or a manual setting still works.
+- **Going to bed early.** One tap starts the quiet period right away, for that evening only.
 - **Quiet by default.** It compares every mist and heat combination and takes the quietest one that will get there in time.
 - **Boost on sudden drops**, such as an open window.
 - **Fills up before bed**, so the night needs less.
